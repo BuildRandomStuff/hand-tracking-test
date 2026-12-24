@@ -1,5 +1,4 @@
-# Builds the game and publishes it to GitHub Pages on every push to main.
-# One-time setup: repository Settings → Pages → Build and deployment → Source: "GitHub Actions".
+# Publishes index.html to GitHub Pages on every push to main.
 name: Deploy to GitHub Pages
 
 on:
@@ -17,29 +16,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
-        env:
-          VITE_STATIC: '1'
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: dist
-
   deploy:
-    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v5
+      - run: mkdir site && cp index.html site/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
       - id: deployment
         uses: actions/deploy-pages@v4

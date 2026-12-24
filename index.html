@@ -1,14 +1,749 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>EVENT HORIZON: The Last Observatory</title>
-  <meta name="description" content="A hard-science space exploration and engineering game." />
-  <link rel="stylesheet" href="/src/ui/style.css" />
+<meta charset="utf-8">
+<title>Hand Skeleton</title>
+<meta name="claude:search" content="A small WebXR hand tracking game for Meta Quest. In passthrough it finds both hands and draws a thin glowing skeleton over them. Two thumbs up switches to an all white virtual world where only the skeleton shows and there are blocks, a ball, a cone and rings to pick up and throw. On a phone or computer it runs as a preview with a hand you drag.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#140a06}
+body{font:500 16px/1.4 "Instrument Sans",system-ui,sans-serif;color:#fff;touch-action:none;user-select:none;-webkit-user-select:none}
+#room{position:fixed;inset:0;width:100%;height:100%}
+canvas{position:fixed;inset:0;width:100%!important;height:100%!important;display:block}
+header{position:fixed;left:20px;top:18px;right:20px;pointer-events:none;transition:color .6s}
+h1{margin:0;font-size:32px;line-height:1.05;font-weight:600;letter-spacing:-.02em}
+header p{margin:6px 0 0;max-width:34ch}
+footer{position:fixed;left:20px;right:20px;bottom:22px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+button{font:600 16px/1 "Instrument Sans",system-ui,sans-serif;min-height:48px;padding:0 20px;border:0;border-radius:24px;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:3px solid #2f6bff;outline-offset:3px}
+.modes{display:flex;padding:4px;border-radius:28px;background:#0f1113}
+.modes button{min-height:44px;background:none;color:#fff;padding:0 16px}
+.modes button[aria-pressed=true]{background:#fff;color:#0f1113}
+#enter{background:#12a06f;color:#fff;padding:0 26px}
+#enter[disabled]{background:#5b6167;cursor:default}
+body.white header{color:#14171a}
+</style>
+<script type="importmap">
+{"imports":{
+"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+"rapier":"https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.19.3/rapier.mjs"
+}}
+</script>
 </head>
 <body>
-  <div id="app"><div id="view"></div><div id="ui"></div></div>
-  <script type="module" src="/src/main.ts"></script>
+
+<!-- Stand-in room for the phone/computer preview. In the headset this is your real room. -->
+<svg id="room" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<defs>
+<radialGradient id="wall" cx=".5" cy=".3" r=".9"><stop offset="0" stop-color="#4a2c12"/><stop offset="1" stop-color="#140a05"/></radialGradient>
+<linearGradient id="scr" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#101b33"/><stop offset="1" stop-color="#1d3a72"/></linearGradient>
+<linearGradient id="desk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6b2f1a"/><stop offset="1" stop-color="#2b110a"/></linearGradient>
+<filter id="soft"><feGaussianBlur stdDeviation="3"/></filter>
+</defs>
+<rect width="1200" height="800" fill="url(#wall)"/>
+<g filter="url(#soft)">
+<rect x="0" y="250" width="300" height="34" fill="#a78445"/><rect x="940" y="230" width="260" height="34" fill="#8b6c37"/>
+<rect x="40" y="190" width="150" height="60" fill="#1b100b"/><rect x="215" y="196" width="34" height="54" fill="#d6592e"/>
+<path d="M0 520H1200V800H0z" fill="url(#desk)"/>
+<rect x="570" y="400" width="60" height="140" fill="#0a0807"/><rect x="480" y="528" width="240" height="18" rx="9" fill="#0a0807"/>
+<rect x="318" y="90" width="564" height="324" rx="8" fill="#0b0d12"/><rect x="330" y="102" width="540" height="292" fill="url(#scr)"/><rect x="330" y="378" width="540" height="16" fill="#5f86c8"/>
+<rect x="296" y="0" width="30" height="530" fill="#b08c4c"/><rect x="890" y="0" width="30" height="530" fill="#9b7a40"/>
+<rect x="960" y="110" width="50" height="120" rx="6" fill="#cbb489"/><path d="M1000 210C1080 260 1120 380 1200 430" fill="none" stroke="#c0281c" stroke-width="9"/>
+<rect x="400" y="590" width="330" height="96" rx="8" fill="#120c0b"/>
+</g>
+</svg>
+
+<header>
+<h1>Hand Skeleton</h1>
+<p id="note" role="status">Loading…</p>
+</header>
+<footer>
+<div class="modes" role="group" aria-label="Preview mode">
+<button id="mPass" aria-pressed="true">Passthrough</button><button id="mWhite" aria-pressed="false">White world</button>
+</div>
+<button id="enter" disabled>Enter VR</button>
+</footer>
+
+<script type="module" onerror="document.getElementById('note').textContent='Could not load the 3D library. Check the internet connection and reload.'">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import RAPIER from 'rapier';
+
+/* ───────── Things you might want to change ───────── */
+const LOOK = {
+  boneRadius: 0.0010,      // metres: line thickness
+  jointRadius: 0.0027,     // dot size
+  left:  { pass: '#9df5cf', passWrist: '#35c48d', white: '#0b8f62' },
+  right: { pass: '#ffffff', passWrist: '#ffe9dc', white: '#15181b' },
+  world: '#f4f6f7',
+};
+const THUMBS_HOLD = 0.8;   // seconds to hold two thumbs up
+
+/* ───────── Renderer ───────── */
+const $ = id => document.getElementById(id);
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setClearColor(0, 0);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setFramebufferScaleFactor(1.2);   // thin lines need the extra pixels
+document.body.insertBefore(renderer.domElement, document.querySelector('header'));
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 1, 0.02, 100);
+const V = () => new THREE.Vector3(), Q = () => new THREE.Quaternion();
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+const mix = (a, b, t) => a + (b - a) * t;
+
+/* ───────── Hands ───────── */
+const NAMES = ['wrist',
+  'thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip',
+  ...['index', 'middle', 'ring', 'pinky'].flatMap(f =>
+    ['metacarpal', 'phalanx-proximal', 'phalanx-intermediate', 'phalanx-distal', 'tip'].map(p => `${f}-finger-${p}`))];
+const FINGERS = [5, 10, 15, 20];                       // index of each finger's metacarpal
+const THUMB_TIP = 4, TIPS = [9, 14, 19, 24];
+const BONES = [[0, 1], [1, 2], [2, 3], [3, 4]];
+for (const f of FINGERS) BONES.push([0, f], [f, f + 1], [f + 1, f + 2], [f + 2, f + 3], [f + 3, f + 4]);
+BONES.push([5, 10], [10, 15], [15, 20]);               // line across the palm
+const TICKS = [4, 3, 9, 14, 19, 24, 1, 20];            // little side marks
+
+const cyl = new THREE.CylinderGeometry(1, 1, 1, 8, 1);
+const ball = new THREE.SphereGeometry(1, 12, 8);
+const UP = new THREE.Vector3(0, 1, 0);
+const _m = new THREE.Matrix4(), _q = Q(), _s = V(), _p = V(), _d = V(), _a = V(), _b = V(), _c = new THREE.Color(), _c2 = new THREE.Color();
+function placeBone(mesh, i, a, b, r) {
+  _d.subVectors(b, a); const len = _d.length() || 1e-5;
+  _q.setFromUnitVectors(UP, _d.divideScalar(len));
+  mesh.setMatrixAt(i, _m.compose(_p.addVectors(a, b).multiplyScalar(.5), _q, _s.set(r, len, r)));
+}
+function instanced(geo, n, mat) {
+  const m = new THREE.InstancedMesh(geo, mat, n);
+  m.frustumCulled = false; m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  scene.add(m); return m;
+}
+
+class Hand {
+  constructor(side) {
+    this.side = side; this.bit = side === 'left' ? 4 : 8;
+    this.mats = new Float32Array(25 * 16);             // joint matrices from the headset, world space
+    this.pos = NAMES.map(V);                           // tracked joint positions, world space
+    this.show = NAMES.map(V);                          // what gets drawn
+    this.local = NAMES.map(V);                         // same joints relative to the table
+    this.quat = Q();
+    this.tracked = false; this.lock = 0; this.vis = 0; this.lost = 9; this.held = null;
+    this.bones = instanced(cyl, BONES.length + TICKS.length, new THREE.MeshBasicMaterial());
+    this.dots = instanced(ball, 25, new THREE.MeshBasicMaterial());
+    this.bones.castShadow = this.dots.castShadow = true;
+    this.paint(0);
+  }
+  paint(w) {
+    const L = LOOK[this.side];
+    BONES.forEach(([a, b], i) => {
+      const nearWrist = a === 0 || i >= BONES.length - 3;
+      this.bones.setColorAt(i, _c.set(nearWrist ? L.passWrist : L.pass).lerp(_c2.set(L.white), w));
+    });
+    TICKS.forEach((_, i) => this.bones.setColorAt(BONES.length + i, _c.set('#d8e4e6').lerp(_c2.set('#8b9499'), w)));
+    for (let i = 0; i < 25; i++) this.dots.setColorAt(i, _c.set('#ffffff').lerp(_c2.set(L.white), w));
+    this.bones.instanceColor.needsUpdate = this.dots.instanceColor.needsUpdate = true;
+  }
+  read() {                                             // mats → pos, quat
+    for (let i = 0; i < 25; i++) this.pos[i].fromArray(this.mats, i * 16 + 12);
+    _m.fromArray(this.mats); _m.decompose(_a, this.quat, _b);
+  }
+  draw(dt, ghost) {
+    // Untracked: a faint "hold your hand here" ghost. Found: the ghost flies onto your hand.
+    this.lost = this.tracked ? 0 : this.lost + dt;
+    if (this.tracked) this.lock = Math.min(1, this.lock + dt / .4);
+    else if (this.lost > .25) this.lock = 0;
+    const wantVis = this.tracked ? 1 : ghost ? .55 + .25 * Math.sin(performance.now() / 420) : 0;
+    this.vis += (wantVis - this.vis) * Math.min(1, dt * 10);
+    const on = this.vis > .02;
+    this.bones.visible = this.dots.visible = on;
+    if (!on) { if (!this.tracked) this.fresh = true; return; }
+    const k = ease(this.lock);
+    for (let i = 0; i < 25; i++) {
+      if (this.tracked) { if (this.fresh || k >= 1) this.show[i].copy(this.pos[i]); else this.show[i].lerp(this.pos[i], k); }
+      else if (ghost) this.show[i].copy(ghost.pos[i]);
+    }
+    if (ghost) this.fresh = false;
+    if (this.tracked) this.fresh = false;
+    const r = LOOK.boneRadius * this.vis, jr = LOOK.jointRadius * this.vis;
+    BONES.forEach(([a, b], i) => placeBone(this.bones, i, this.show[a], this.show[b], r));
+    const src = this.tracked ? this.mats : ghost ? ghost.mats : this.mats;
+    TICKS.forEach((j, i) => {
+      const sign = this.side === 'left' ? -1 : 1;      // ticks point away from the thumb side
+      _a.fromArray(src, j * 16).multiplyScalar(sign * .011).add(this.show[j]);
+      placeBone(this.bones, BONES.length + i, this.show[j], _a, r * .55);
+    });
+    for (let i = 0; i < 25; i++) {
+      const g = this.held && (i === THUMB_TIP || i === this.held.tip) ? 1.8 : 1;
+      this.dots.setMatrixAt(i, _m.compose(this.show[i], _q.identity(), _s.setScalar(jr * g)));
+    }
+    this.bones.instanceMatrix.needsUpdate = this.dots.instanceMatrix.needsUpdate = true;
+  }
+  thumbsUp() {
+    if (!this.tracked || this.held) return false;
+    const p = this.pos;
+    if (_a.subVectors(p[4], p[2]).normalize().y < .72 || p[4].y < p[6].y + .02) return false;
+    let folded = 0;
+    for (const f of FINGERS) {
+      _a.subVectors(p[f + 1], p[f]).normalize(); _b.subVectors(p[f + 4], p[f + 2]).normalize();
+      if (_a.dot(_b) < .1) folded++;
+    }
+    return folded >= 3;
+  }
+}
+const hands = { left: new Hand('left'), right: new Hand('right') };
+const both = [hands.left, hands.right];
+
+/* A made-up hand: used for the "hold your hands here" ghost and for the on-screen preview. */
+const SPEC = [ // metacarpal offset, bone lengths, sideways splay (right hand, fingers along -Z)
+  [[-.018, 0, -.035], [.062, .040, .024, .021], 5], [[-.004, .002, -.035], [.062, .044, .028, .022], 0],
+  [[.008, 0, -.034], [.057, .040, .027, .022], -5], [[.019, -.004, -.032], [.052, .031, .020, .020], -12]];
+const RAD = Math.PI / 180, _e = new THREE.Euler();
+function poseHand(out, side, root, curls, thumb) {     // curls: 4 numbers 0–1; thumb: {out, down, bend} in degrees
+  const put = (i, p, q) => {
+    _p.copy(p); _q.copy(q);
+    if (side === 'left') { _p.x *= -1; _q.y *= -1; _q.z *= -1; }
+    _m.compose(_p, _q, _s.setScalar(1)).premultiply(root).toArray(out.mats, i * 16);
+  };
+  const p = V(), q = Q(), step = V(), chain = (i, len, bends) => {
+    put(i, p, q);
+    len.forEach((l, k) => {
+      if (k) q.multiply(_q.setFromEuler(_e.set(-bends[k - 1] * RAD, 0, 0)));
+      p.add(step.set(0, 0, -l).applyQuaternion(q));
+      put(i + k + 1, p, q);
+    });
+  };
+  put(0, p, q);
+  p.set(-.022, -.010, -.022); q.setFromEuler(_e.set(-thumb.down * RAD, thumb.out * RAD, 0, 'YXZ')); _e.order = 'XYZ';
+  chain(1, [.046, .034, .027], [thumb.bend * .5, thumb.bend]);
+  SPEC.forEach(([o, len, splay], f) => {
+    p.fromArray(o); q.setFromEuler(_e.set(0, splay * RAD, 0));
+    const c = curls[f]; chain(FINGERS[f], len, [85 * c, 100 * c, 65 * c]);
+  });
+  for (let i = 0; i < 25; i++) out.pos[i].fromArray(out.mats, i * 16 + 12);
+}
+const ghosts = { left: { mats: new Float32Array(400), pos: NAMES.map(V) }, right: { mats: new Float32Array(400), pos: NAMES.map(V) } };
+
+/* ───────── The white world ───────── */
+const mode = { white: false, t: 0, canPass: true, switched: false };
+const shell = new THREE.Mesh(new THREE.SphereGeometry(30, 48, 32), new THREE.ShaderMaterial({
+  side: THREE.BackSide, transparent: true, depthWrite: false,
+  uniforms: { t: { value: 0 }, col: { value: new THREE.Color(LOOK.world) }, fwd: { value: new THREE.Vector3(0, 0, -1) } },
+  vertexShader: 'varying vec3 d;void main(){d=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `uniform float t;uniform vec3 col,fwd;varying vec3 d;
+    void main(){float a=acos(clamp(dot(normalize(d),fwd),-1.,1.))/3.1416;
+    gl_FragColor=vec4(col,1.-smoothstep(t*1.35-.3,t*1.35,a));
+    #include <colorspace_fragment>
+    }`
+}));
+shell.renderOrder = -10; shell.frustumCulled = false; scene.add(shell);
+
+const stage = new THREE.Group(); scene.add(stage);     // origin = middle of the table top
+const world3 = new THREE.Group(); stage.add(world3);   // everything that only exists in the white world
+let tableY = .8;
+
+const TABLE = { w: .92, d: .46 };
+const plinth = new THREE.Mesh(new RoundedBoxGeometry(TABLE.w, 1.6, TABLE.d, 4, .012), new THREE.MeshLambertMaterial({ color: '#ffffff' }));
+plinth.position.y = -.8; plinth.receiveShadow = true; world3.add(plinth);
+const floor = new THREE.Group(); world3.add(floor);
+const floorShadow = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.ShadowMaterial({ opacity: .1 }));
+floorShadow.rotation.x = -Math.PI / 2; floorShadow.position.y = .002; floorShadow.receiveShadow = true; floor.add(floorShadow);
+const dots = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, uniforms: { t: { value: 0 } },
+  vertexShader: 'varying vec2 u;void main(){u=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `uniform float t;varying vec2 u;void main(){vec2 g=(fract(u*2.)-.5)*.5;float w=fwidth(u.x)+fwidth(u.y);
+    float a=1.-smoothstep(.012,.012+w,length(g));gl_FragColor=vec4(.45,.5,.53,a*t*.7*(1.-smoothstep(1.,5.5,length(u))));}`
+}));
+dots.rotation.x = -Math.PI / 2; dots.position.y = .001; floor.add(dots);
+
+scene.add(new THREE.HemisphereLight('#ffffff', '#dfe5e8', 2.1));
+const sun = new THREE.DirectionalLight('#ffffff', 1.5);
+sun.position.set(-.35, 1.3, .35); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024); sun.shadow.radius = 3; sun.shadow.bias = -.0006; sun.shadow.normalBias = .002;
+Object.assign(sun.shadow.camera, { left: -.62, right: .62, top: .62, bottom: -.62, near: .2, far: 3 });
+stage.add(sun, sun.target);
+
+/* ───────── Objects and physics ───────── */
+await RAPIER.init();
+const phys = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+phys.lengthUnit = .1;                                  // our objects are centimetres, not metres
+const events = new RAPIER.EventQueue(true);
+const groups = (member, filter) => (member << 16) | filter;
+const fixed = phys.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+phys.createCollider(RAPIER.ColliderDesc.cuboid(TABLE.w / 2, .8, TABLE.d / 2).setTranslation(0, -.8, 0).setFriction(.8), fixed);
+const floorCol = phys.createCollider(RAPIER.ColliderDesc.cuboid(8, .5, 8).setFriction(.9), fixed);
+
+const objects = [];
+const BLOCK = .052;
+function addObject(color, geo, colliders, home, { bounce = .1, spin = .4, flat = false } = {}) {
+  const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color, flatShading: flat }));
+  mesh.castShadow = mesh.receiveShadow = true; world3.add(mesh);
+  const body = phys.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(...home).setCcdEnabled(true).setAngularDamping(spin).setLinearDamping(.15));
+  const o = { mesh, body, home, bounce, color, cols: [], holder: null, noHand: 0, freeAt: 0, fallen: 0, pop: 0, speed: 0 };
+  for (const c of colliders) {
+    o.cols.push(phys.createCollider(c.setRestitution(bounce).setFriction(.8).setDensity(300)
+      .setCollisionGroups(groups(2, 0xffff)).setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS), body));
+  }
+  objects.push(o); return o;
+}
+const block = () => new RoundedBoxGeometry(BLOCK, BLOCK, BLOCK, 3, .005);
+const blockCol = () => [RAPIER.ColliderDesc.roundCuboid(BLOCK / 2 - .004, BLOCK / 2 - .004, BLOCK / 2 - .004, .004)];
+const h = BLOCK / 2;
+addObject('#ff5a3c', block(), blockCol(), [-.250, h, .02]);
+addObject('#ffc21a', block(), blockCol(), [-.180, h, .02]);
+addObject('#2f6bff', block(), blockCol(), [-.215, h * 3 + .001, .02]);
+addObject('#ff7fb0', new THREE.SphereGeometry(.031, 32, 20), [RAPIER.ColliderDesc.ball(.031)], [-.045, .032, .06], { bounce: .78, spin: 2.2 });
+addObject('#12a06f', new THREE.ConeGeometry(.032, .07, 40), [RAPIER.ColliderDesc.roundCone(.033, .030, .002)], [.055, .036, .04]);
+function ring(color, home) {
+  const R = .036, r = .0085, n = 14, cols = [];
+  for (let i = 0; i < n; i++) {
+    const a = i / n * Math.PI * 2, half = R * Math.tan(Math.PI / n);
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, a, 'YXZ'));
+    q.setFromUnitVectors(UP, new THREE.Vector3(-Math.sin(a), 0, Math.cos(a)));
+    cols.push(RAPIER.ColliderDesc.capsule(half, r).setTranslation(Math.cos(a) * R, 0, Math.sin(a) * R).setRotation(q));
+  }
+  addObject(color, new THREE.TorusGeometry(R, r, 16, 48).rotateX(Math.PI / 2), cols, home);
+}
+const PEG = [.165, -.07];
+ring('#7a4dff', [PEG[0], .0095, PEG[1]]);
+ring('#ff5a3c', [PEG[0], .0275, PEG[1]]);
+const peg = new THREE.Mesh(new THREE.CapsuleGeometry(.007, .1, 6, 16), new THREE.MeshLambertMaterial({ color: '#c9d1d5' }));
+peg.position.set(PEG[0], .05, PEG[1]); peg.castShadow = true; world3.add(peg);
+phys.createCollider(RAPIER.ColliderDesc.capsule(.05, .007).setTranslation(PEG[0], .05, PEG[1]), fixed);
+
+function sendHome(o) {
+  if (o.holder) { o.holder.held = null; o.holder = null; }
+  o.body.setTranslation({ x: o.home[0], y: o.home[1], z: o.home[2] }, true);
+  o.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+  o.body.setLinvel({ x: 0, y: 0, z: 0 }, true); o.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  o.body.setGravityScale(1, true); setTouch(o, 0); o.fallen = 0; o.pop = 0;
+}
+function setTouch(o, ignoreHand) {                     // a held object ignores the fingers holding it
+  o.noHand = ignoreHand; for (const c of o.cols) c.setCollisionGroups(groups(2, 0xffff & ~ignoreHand));
+}
+for (const hnd of both) {                              // little spheres on every joint so you can push things
+  hnd.pushers = [];
+  for (let i = 1; i < 25; i++) {
+    const body = phys.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
+    phys.createCollider(RAPIER.ColliderDesc.ball(.0065).setFriction(.9).setCollisionGroups(groups(hnd.bit, 2)), body);
+    body.setEnabled(false); hnd.pushers.push(body);
+  }
+  hnd.pushing = false; hnd.blocked = null; hnd.vel = [];
+}
+
+/* Grabbing: thumb and any fingertip touching opposite sides of a thing picks it up. Open your fingers to let go. */
+const TOUCH = .0135;
+const inv = new THREE.Quaternion(), wristQ = Q(), grip = V(), objP = V(), objQ = Q(), tgtP = V(), tgtQ = Q();
+function distTo(o, p) {
+  let d = 1; for (const c of o.cols) { const r = c.projectPoint(p, true); if (r) d = Math.min(d, Math.hypot(r.point.x - p.x, r.point.y - p.y, r.point.z - p.z)); }
+  return d;
+}
+function gripFrame(hnd, tip) {                         // wrist rotation + point between thumb and finger, table space
+  grip.addVectors(hnd.local[THUMB_TIP], hnd.local[tip]).multiplyScalar(.5);
+  wristQ.copy(stage.quaternion).invert().multiply(hnd.quat);
+}
+function tryGrab(hnd) {
+  const th = hnd.local[THUMB_TIP]; let best = null;
+  for (const o of objects) {
+    if (o.holder === hnd) continue;
+    const t = o.body.translation(); objP.set(t.x, t.y, t.z);
+    if (objP.distanceTo(th) > .12) continue;
+    const dt = distTo(o, th); if (dt > TOUCH) continue;
+    for (const tip of TIPS) {
+      const p = hnd.local[tip], df = distTo(o, p); if (df > TOUCH) continue;
+      const gap = p.distanceTo(th);
+      if (gap > .035 && _a.subVectors(th, objP).normalize().dot(_b.subVectors(p, objP).normalize()) > .1) continue;
+      if (hnd.blocked && hnd.blocked.o === o) {        // just let go: must close again before re-grabbing
+        hnd.blocked.gap = Math.max(hnd.blocked.gap, gap);
+        if (gap > hnd.blocked.gap - .008) continue;
+      }
+      const score = dt + df; if (!best || score < best.score) best = { o, tip, gap, score };
+    }
+  }
+  if (best) grab(hnd, best);
+}
+function grab(hnd, { o, tip, gap }) {
+  if (o.holder) { o.holder.blocked = { o, gap: 0 }; o.holder.held = null; }   // passing hand to hand
+  gripFrame(hnd, tip);
+  const t = o.body.translation(), r = o.body.rotation();
+  inv.copy(wristQ).invert();
+  hnd.held = { o, tip, min: gap, off: V().set(t.x, t.y, t.z).sub(grip).applyQuaternion(inv), rot: inv.clone().multiply(objQ.set(r.x, r.y, r.z, r.w)) };
+  hnd.vel.length = 0; hnd.blocked = null; o.holder = hnd; o.fallen = 0;
+  o.body.setGravityScale(0, true); setTouch(o, hnd.bit); sound('grab');
+}
+function release(hnd, gap, now) {
+  const { o } = hnd.held; hnd.held = null; hnd.blocked = { o, gap }; o.holder = null; o.freeAt = now + .15;
+  o.body.setGravityScale(1, true);
+  const v = V(); for (const s of hnd.vel) v.add(s); if (hnd.vel.length) v.divideScalar(hnd.vel.length);
+  v.multiplyScalar(1.15).clampLength(0, 7); o.body.setLinvel(v, true); sound('drop');
+}
+function carry(hnd, dt, now) {
+  const H = hnd.held, gap = hnd.local[THUMB_TIP].distanceTo(hnd.local[H.tip]);
+  H.min = Math.min(H.min, gap);
+  if (gap > H.min + .018) return release(hnd, gap, now);
+  gripFrame(hnd, H.tip);
+  tgtP.copy(H.off).applyQuaternion(wristQ).add(grip); tgtQ.copy(wristQ).multiply(H.rot);
+  if (H.last) { hnd.vel.push(V().subVectors(tgtP, H.last).divideScalar(dt)); if (hnd.vel.length > 6) hnd.vel.shift(); }
+  H.last = (H.last || V()).copy(tgtP);
+  const b = H.o.body, t = b.translation(), r = b.rotation();
+  _a.set(t.x, t.y, t.z); _b.subVectors(tgtP, _a).divideScalar(dt).clampLength(0, 9); b.setLinvel(_b, true);
+  objQ.set(r.x, r.y, r.z, r.w).invert(); objQ.premultiply(tgtQ); if (objQ.w < 0) objQ.set(-objQ.x, -objQ.y, -objQ.z, -objQ.w);
+  const ang = 2 * Math.acos(clamp(objQ.w, -1, 1)), s = Math.sqrt(1 - objQ.w * objQ.w);
+  if (s > 1e-4) _b.set(objQ.x, objQ.y, objQ.z).multiplyScalar(ang / s / dt).clampLength(0, 40); else _b.set(0, 0, 0);
+  b.setAngvel(_b, true);
+}
+const byCollider = new Map(); for (const o of objects) for (const c of o.cols) byCollider.set(c.handle, o);
+function stepPhysics(dt, now) {
+  stage.updateMatrixWorld(); const toLocal = _m.copy(stage.matrixWorld).invert().clone();
+  for (const hnd of both) {
+    if (!hnd.tracked) {
+      if (hnd.held && hnd.lost > .35) release(hnd, 0, now);      // brief tracking drop-outs don't make you drop things
+      else if (hnd.held) { hnd.held.o.body.setLinvel({ x: 0, y: 0, z: 0 }, true); hnd.held.o.body.setAngvel({ x: 0, y: 0, z: 0 }, true); }
+      if (hnd.pushing) { hnd.pushers.forEach(b => b.setEnabled(false)); hnd.pushing = false; }
+      continue;
+    }
+    for (let i = 0; i < 25; i++) hnd.local[i].copy(hnd.pos[i]).applyMatrix4(toLocal);
+    hnd.pushers.forEach((b, i) => {
+      const p = hnd.local[i + 1];
+      if (!hnd.pushing) { b.setEnabled(true); b.setTranslation(p, true); }
+      else { const c = b.translation(); if (Math.hypot(c.x - p.x, c.y - p.y, c.z - p.z) > .12) b.setTranslation(p, true); }
+      b.setNextKinematicTranslation(p);
+    });
+    hnd.pushing = true;
+    if (hnd.held) carry(hnd, dt, now); else tryGrab(hnd);
+    if (hnd.blocked && hnd.local[THUMB_TIP].distanceTo(_a.copy(hnd.blocked.o.body.translation())) > .12) hnd.blocked = null;
+  }
+  for (const o of objects) {
+    const v = o.body.linvel(); o.speed = Math.hypot(v.x, v.y, v.z);
+    if (o.noHand && !o.holder && now > o.freeAt) {     // solid to that hand again once the fingers are clear
+      const hnd = o.noHand === 4 ? hands.left : hands.right;
+      if (!hnd.tracked || now > o.freeAt + .8 || ![THUMB_TIP, ...TIPS].some(t => distTo(o, hnd.local[t]) < .009)) setTouch(o, 0);
+    }
+  }
+  phys.timestep = dt; phys.step(events);
+  events.drainCollisionEvents((a, b, start) => {
+    if (!start) return; const A = byCollider.get(a), B = byCollider.get(b);
+    const sp = Math.max(A ? A.speed : 0, B ? B.speed : 0); if (sp > .22) sound('hit', clamp(sp / 2.5));
+  });
+  objects.forEach((o, i) => {
+    const t = o.body.translation(), r = o.body.rotation();
+    o.mesh.position.set(t.x, t.y, t.z); o.mesh.quaternion.set(r.x, r.y, r.z, r.w);
+    o.pop = Math.min(1, o.pop + dt * 3.2); o.mesh.scale.setScalar(Math.max(.001, ease(o.pop)));
+    if (!o.holder && (t.y < -.12 || !isFinite(t.y))) { o.fallen += dt; if (o.fallen > 2.5 || Math.hypot(t.x, t.z) > 6 || !isFinite(t.y)) sendHome(o); } else o.fallen = 0;
+  });
+}
+
+/* ───────── Sound ───────── */
+let audio;
+function wakeAudio() { try { audio ??= new AudioContext(); audio.resume(); } catch {} }
+let lastHit = 0;
+function sound(kind, vol = 1) {
+  if (!audio || audio.state !== 'running') return;
+  const t = audio.currentTime; if (kind === 'hit') { if (t - lastHit < .04) return; lastHit = t; }
+  const [f0, f1, len, g0, type] = { grab: [520, 760, .07, .10, 'sine'], drop: [560, 380, .07, .07, 'sine'], hit: [240, 110, .09, .28 * vol, 'triangle'],
+    found: [660, 990, .16, .08, 'sine'], toWhite: [260, 780, .7, .12, 'sine'], toPass: [780, 260, .7, .12, 'sine'], press: [180, 120, .06, .3, 'square'] }[kind];
+  const o = audio.createOscillator(), g = audio.createGain(); o.type = type;
+  o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len);
+  g.gain.setValueAtTime(g0, t); g.gain.exponentialRampToValueAtTime(.0005, t + len);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len);
+}
+
+/* ───────── Floating message ───────── */
+function label(w, hgt, px) {
+  const c = document.createElement('canvas'); c.width = w * px; c.height = hgt * px;
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, hgt), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false }));
+  m.renderOrder = 20;
+  m.write = (text, bg, fg, size) => {
+    const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height);
+    x.font = `600 ${size * px}px "Instrument Sans",system-ui,sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle';
+    const tw = Math.min(c.width - 4, x.measureText(text).width + size * px * 1.8);
+    if (bg) { x.fillStyle = bg; x.beginPath(); x.roundRect((c.width - tw) / 2, 2, tw, c.height - 4, c.height / 2 - 2); x.fill(); }
+    x.fillStyle = fg; x.fillText(text, c.width / 2, c.height * .53, c.width * .94); tex.needsUpdate = true;
+  };
+  return m;
+}
+const hud = label(.62, .058, 1700); scene.add(hud);
+hud.material.opacity = 0;
+let hudText = '', hudUntil = 0, hudWhite = null;
+function say(text, secs, now) { hudText = text; hudUntil = now + secs; hudWhite = null; }
+
+/* ───────── Changing worlds: two thumbs up, or press the button ───────── */
+const ringTimer = new THREE.Mesh(new THREE.PlaneGeometry(.07, .07), new THREE.ShaderMaterial({
+  transparent: true, depthTest: false, depthWrite: false, uniforms: { k: { value: 0 }, c: { value: new THREE.Color('#12c988') } },
+  vertexShader: 'varying vec2 u;void main(){u=uv*2.-1.;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader: `uniform float k;uniform vec3 c;varying vec2 u;void main(){float r=length(u),w=fwidth(r);
+    float a=smoothstep(.72-w,.72,r)*(1.-smoothstep(.92,.92+w,r));float g=atan(u.x,u.y)/6.28318;g=g<0.?g+1.:g;
+    gl_FragColor=vec4(c,a*(g<k?1.:.22));
+    #include <colorspace_fragment>
+    }`
+}));
+ringTimer.renderOrder = 21; ringTimer.visible = false; scene.add(ringTimer);
+
+const button = new THREE.Group(); button.position.set(.34, 0, .1); stage.add(button);
+const bBase = new THREE.Mesh(new THREE.CylinderGeometry(.036, .038, .012, 48), new THREE.MeshLambertMaterial({ color: '#dfe4e7' }));
+bBase.position.y = .006; bBase.castShadow = bBase.receiveShadow = true;
+const bCap = new THREE.Mesh(new THREE.CylinderGeometry(.027, .027, .016, 48), new THREE.MeshLambertMaterial({ color: '#12a06f' }));
+bCap.castShadow = true; button.add(bBase, bCap);
+const bText = label(.13, .022, 3000); bText.rotation.x = -.9; bText.position.set(0, .012, .058); bText.material.depthTest = true; button.add(bText);
+phys.createCollider(RAPIER.ColliderDesc.cylinder(.01, .037).setTranslation(.34, .01, .1), fixed);
+const press = { armed: false, depth: 0 };
+
+function setWhite(on, now) {
+  if (on === mode.white || (!on && !mode.canPass && renderer.xr.isPresenting)) return;
+  mode.white = on; press.armed = false;
+  sound(on ? 'toWhite' : 'toPass');
+  if (on) { if (renderer.xr.isPresenting) placeStage(false); objects.forEach((o, i) => { sendHome(o); o.pop = -i * .12; }); }
+  else for (const hnd of both) if (hnd.held) release(hnd, 0, now);
+  if (renderer.xr.isPresenting) { mode.switched = true; say(on ? 'Pick something up. Two thumbs up to go back.' : 'Two thumbs up for the white world', on ? 6 : 4, now); }
+  refreshPage();
+}
+let thumbs = 0, thumbsReady = true;
+function checkGestures(dt, now) {
+  const up = hands.left.thumbsUp() && hands.right.thumbsUp();
+  if (!up) { thumbs = Math.max(0, thumbs - dt * 3); thumbsReady = true; }
+  else if (thumbsReady) { thumbs += dt; if (thumbs >= THUMBS_HOLD) { thumbs = 0; thumbsReady = false; setWhite(!mode.white, now); } }
+  ringTimer.visible = thumbs > .08;
+  if (ringTimer.visible) {
+    ringTimer.position.addVectors(hands.left.pos[4], hands.right.pos[4]).multiplyScalar(.5); ringTimer.lookAt(head.pos);
+    ringTimer.material.uniforms.k.value = thumbs / THUMBS_HOLD;
+  }
+  // button
+  let depth = 0;
+  stage.updateMatrixWorld();
+  for (const hnd of both) if (hnd.tracked && !hnd.held) for (const j of [9, 14]) {
+    _a.copy(hnd.pos[j]); button.worldToLocal(_a);
+    if (Math.hypot(_a.x, _a.z) < .03 && _a.y > -.02) depth = Math.max(depth, .026 - (_a.y - .007));
+  }
+  press.depth = clamp(depth, 0, .013); bCap.position.y = .018 - press.depth;
+  if (depth < .001) press.armed = true;
+  else if (press.armed && depth > .010) { press.armed = false; sound('press'); setWhite(!mode.white, now); }
+}
+
+/* ───────── Where you are ───────── */
+const head = { pos: new THREE.Vector3(0, 1.25, 0), fwd: new THREE.Vector3(0, 0, -1), ok: false };
+const hudPos = V(); let hudInit = false;
+function placeStage(force) {
+  // The table goes in front of you, at a height that works sitting or standing.
+  _a.copy(stage.position).sub(head.pos).setY(0);
+  const far = Math.abs(_a.length() - .47) > .3 || _a.normalize().dot(head.fwd) < .75;
+  if (!force && !far) return;
+  tableY = clamp(head.pos.y - .44, .5, 1.12);
+  stage.position.copy(head.pos).addScaledVector(head.fwd, .47).setY(tableY);
+  stage.rotation.set(0, Math.atan2(-head.fwd.x, -head.fwd.z), 0);
+  floor.position.y = -tableY; floorCol.setTranslationWrtParent({ x: 0, y: -tableY - .5, z: 0 });
+  press.armed = false;
+}
+
+/* ───────── Reading the headset ───────── */
+const jointCache = new WeakMap();
+let sawControllers = false, needPlace = true;
+function readXR(frame, now) {
+  const ref = renderer.xr.getReferenceSpace(), session = renderer.xr.getSession();
+  const vp = frame.getViewerPose(ref);
+  if (vp) {
+    const { position: p, orientation: o } = vp.transform; head.pos.set(p.x, p.y, p.z);
+    _a.set(0, 0, -1).applyQuaternion(_q.set(o.x, o.y, o.z, o.w)).setY(0);
+    if (_a.lengthSq() > .02) head.fwd.copy(_a.normalize());
+    if (needPlace) { needPlace = false; placeStage(true); }
+  }
+  hands.left.tracked = hands.right.tracked = false; sawControllers = false;
+  for (const src of session.inputSources) {
+    if (!src.hand) { if (src.gamepad) sawControllers = true; continue; }
+    const hnd = hands[src.handedness]; if (!hnd) continue;
+    let spaces = jointCache.get(src.hand);
+    if (!spaces) { spaces = NAMES.map(n => src.hand.get(n)); jointCache.set(src.hand, spaces); }
+    let ok = false; try { ok = frame.fillPoses(spaces, ref, hnd.mats); } catch {}
+    if (ok) { hnd.tracked = true; hnd.read(); }
+  }
+}
+let seen = 0;
+function coach(dt, now) {                              // "looking for your hands" and hints
+  const n = both.filter(x => x.tracked).length;
+  if (n) {
+    if (seen <= 0) { sound('found'); if (!mode.switched && mode.canPass) say(mode.white ? 'Pick something up. Two thumbs up for passthrough.' : 'Got them. Two thumbs up for the white world.', 7, now); else hudUntil = now; }
+    seen = .7;
+  } else {
+    seen -= dt;
+    if (seen <= 0) { const t = sawControllers ? 'Put the controllers down and hold up your hands' : 'Looking for your hands'; if (hudText !== t || hudUntil < now) say(t, 1e9, now); }
+  }
+  hud.visible = true;
+}
+function drawHud(dt, now) {
+  _a.copy(head.pos).addScaledVector(head.fwd, .8); _a.y += .13;
+  if (!hudInit) { hudPos.copy(_a); hudInit = true; } else hudPos.lerp(_a, Math.min(1, dt * 3));
+  hud.position.copy(hudPos); hud.lookAt(head.pos);
+  hud.material.opacity += ((now < hudUntil ? 1 : 0) - hud.material.opacity) * Math.min(1, dt * 7);
+  hud.visible = hud.material.opacity > .02;
+  const w = mode.t > .5; if (hudWhite !== w && hudText) { hudWhite = w; hud.write(hudText, w ? '#15181b' : 'rgba(12,14,16,.72)', '#ffffff', .024); }
+}
+const rootM = new THREE.Matrix4(), rootQ = Q(), yaw = Q();
+function poseGhosts(now) {
+  const sway = Math.sin(now * 1.4) * .5 + .5;
+  yaw.setFromUnitVectors(_b.set(0, 0, -1), _a.copy(hudPos).sub(head.pos).setY(0).normalize());
+  for (const side of ['left', 'right']) {
+    const s = side === 'left' ? -1 : 1;
+    rootQ.setFromEuler(_e.set(78 * RAD, 0, s * -8 * RAD)).premultiply(yaw);
+    _p.set(s * .115, -.19, -.45).applyQuaternion(yaw).add(head.pos); rootM.compose(_p, rootQ, _s.setScalar(1)).clone();
+    const c = .04 + sway * .1; poseHand(ghosts[side], side, rootM.clone(), [c, c, c + .02, c + .04], { out: 38, down: 12, bend: 12 });
+  }
+}
+
+/* ───────── Phone / computer preview ───────── */
+const demo = { target: V().set(-.1, .1, .02), cur: V().set(-.1, .2, .1), close: 0, press: false, user: 0, sx: 0, sy: 0, lift: 0, arrived: 0, plane: new THREE.Plane(), clock: 0 };
+const flesh = {}; for (const side of ['left', 'right']) {
+  const mat = () => new THREE.MeshBasicMaterial({ color: side === 'left' ? '#9a4c27' : '#a2522b', depthWrite: false });
+  flesh[side] = { b: instanced(cyl, 26, mat()), d: instanced(ball, 26, mat()) };
+  flesh[side].b.renderOrder = flesh[side].d.renderOrder = -5;
+}
+const FLESH = BONES.slice(0, 24);
+function drawFlesh() {
+  const k = 1 - ease(mode.t * 1.6), on = !renderer.xr.isPresenting && k > .01;
+  for (const hnd of both) {
+    const F = flesh[hnd.side]; F.b.visible = F.d.visible = on && hnd.tracked; if (!F.b.visible) continue;
+    const rad = j => (j === 0 ? .022 : (j - 5) % 5 === 0 && j >= 5 ? .017 : j === 1 ? .016 : TIPS.includes(j) || j === 4 ? .0085 : j < 5 ? .011 : .0098) * k;
+    FLESH.forEach(([a, b], i) => placeBone(F.b, i, hnd.pos[a], hnd.pos[b], Math.min(rad(a), rad(b)) * 1.02));
+    _a.set(0, 0, .6).applyQuaternion(hnd.quat).add(hnd.pos[0]); placeBone(F.b, 24, hnd.pos[0], _a.clone(), .025 * k); placeBone(F.b, 25, hnd.pos[0], hnd.pos[10], .02 * k);
+    for (let i = 0; i < 25; i++) F.d.setMatrixAt(i, _m.compose(hnd.pos[i], _q.identity(), _s.setScalar(rad(i))));
+    F.d.setMatrixAt(25, _m.compose(hnd.pos[0], _q.identity(), _s.setScalar(.025 * k)));
+    F.b.instanceMatrix.needsUpdate = F.d.instanceMatrix.needsUpdate = true;
+  }
+}
+const ray = new THREE.Raycaster(), hitP = V();
+function pointer(e, down) {
+  demo.user = 8; ray.setFromCamera(_v2.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), camera);
+  stage.updateMatrixWorld();
+  if (down) {
+    const hit = mode.white && ray.intersectObjects(objects.map(o => o.mesh))[0];
+    hitP.copy(hit ? hit.object.getWorldPosition(V()) : ray.ray.at(.62, V()));
+    demo.plane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(V()).setY(-.15).normalize(), hitP); demo.press = !!hit; demo.arrived = 0;
+  } else if (!demo.press) demo.plane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(V()).setY(-.15).normalize(), stage.localToWorld(V().set(0, .08, .05)));
+  if (ray.ray.intersectPlane(demo.plane, hitP)) demo.target.copy(stage.worldToLocal(hitP)).clamp(_a.set(-.45, .012, -.3), _b.set(.45, .5, .25));
+}
+const _v2 = new THREE.Vector2(), cv = renderer.domElement;
+cv.addEventListener('pointerdown', e => { wakeAudio(); cv.setPointerCapture(e.pointerId); pointer(e, true); });
+cv.addEventListener('pointermove', e => { if (e.pointerType === 'mouse' || e.buttons) pointer(e, false); });
+const lift = () => { demo.press = false; }; cv.addEventListener('pointerup', lift); cv.addEventListener('pointercancel', lift);
+
+function runDemo(dt, now) {
+  demo.user = Math.max(0, demo.user - dt); demo.clock += dt;
+  const D = demo, T = D.target;
+  if (!D.user) {                                       // nobody touching: play a little by itself
+    if (mode.white) {
+      const c = D.clock % 9, o = objects[2].body.translation();
+      if (c < 1.6) { D.press = false; T.set(o.x, Math.max(.12, o.y + .06), o.z); }
+      else if (c < 2.4) { T.set(o.x, o.y, o.z); D.press = c > 2.1; if (c < 2.1) D.arrived = 0; }
+      else if (c < 6.4) { D.press = true; const k = ease((c - 2.4) / 1.4); T.set(mix(-.215, -.02 + Math.sin(c * 1.6) * .05, k), .078 + .11 * k * (c < 5.2 ? 1 : 1 - ease((c - 5.2) / 1.1) * .72), mix(.02, .09, k)); }
+      else { D.press = false; T.y = Math.min(.2, T.y + dt * .12); if (c > 8.8 && Math.hypot(o.x + .215, o.z - .02) > .03) sendHome(objects[2]); }
+    } else { D.press = false; T.set(.13 + Math.sin(now * .7) * .02, .16 + Math.sin(now * 1.1) * .012, .02); }
+  }
+  D.cur.lerp(T, 1 - Math.exp(-dt * (D.press ? 16 : 9)));
+  D.arrived = D.cur.distanceTo(T) < .012 ? D.arrived + dt : D.arrived;
+  const wantClose = D.press && D.arrived > .02;
+  if (!hands.right.held || !D.press) D.close = clamp(D.close + (wantClose ? 3.6 : -5) * dt, hands.right.held ? -.9 : Math.min(0, D.close + 2 * dt), 1);
+  hands.left.tracked = hands.right.tracked = true;
+  // thumbs up in the passthrough preview, reaching hands in the white one
+  const calm = 1 - ease(mode.t * 1.4), wave = Math.sin(now * .9);
+  const up = calm > .5 && !D.user && (now % 9) > 4.5;
+  D.up = clamp((D.up || 0) + (up ? 2.2 : -2.2) * dt); const u = ease(D.up);
+  // right hand
+  const c = D.close, idx = mix(.30, .47, c);
+  const curls = calm > .5 ? [mix(.12 + wave * .05, .93, u), mix(.10, .95, u), mix(.13, .95, u), mix(.18 - wave * .05, .95, u)] : [idx, mix(.33, .5, c), mix(.36, .56, c), mix(.40, .6, c)];
+  const th = calm > .5 ? { out: mix(38, 72, u), down: mix(14, -4, u), bend: mix(12, 0, u) } : { out: mix(34, 14, c), down: mix(50, 42, c), bend: mix(4, 12, c) };
+  if (calm > .5) {
+    rootQ.setFromEuler(_e.set(mix(62, 4, u) * RAD, mix(6, 28, u) * RAD, mix(-10, -84, u) * RAD, 'YXZ')); _e.order = 'XYZ';
+    rootM.compose(stage.localToWorld(_a.set(D.user ? T.x : mix(.13, .17, u), D.user ? T.y - .06 : .07, .1)).clone(), rootQ, _s.setScalar(1)); poseHand(hands.right, 'right', rootM.clone(), curls, th);
+  } else {
+    rootQ.setFromEuler(_e.set(-28 * RAD, 22 * RAD, 4 * RAD, 'YXZ')); _e.order = 'XYZ';
+    poseHand(hands.right, 'right', rootM.makeRotationFromQuaternion(rootQ).clone(), curls, th);
+    const off = _a.addVectors(hands.right.pos[4], hands.right.pos[9]).multiplyScalar(.5).clone();
+    rootM.compose(stage.localToWorld(D.cur.clone()).sub(off), rootQ, _s.setScalar(1)); poseHand(hands.right, 'right', rootM.clone(), curls, th);
+  }
+  hands.right.read();
+  // left hand
+  const w2 = calm > .5 ? u : 0, lc = .14 + wave * .06;
+  rootQ.setFromEuler(_e.set(mix(calm > .5 ? 62 : 30, 4, w2) * RAD, mix(-6, -28, w2) * RAD, mix(10, 84, w2) * RAD, 'YXZ')); _e.order = 'XYZ';
+  rootM.compose(stage.localToWorld(calm > .5 ? _a.set(mix(-.13, -.17, w2), .07 + wave * .006, .1) : _a.set(-.27, .07 + wave * .008, .17)).clone(), rootQ, _s.setScalar(1));
+  poseHand(hands.left, 'left', rootM.clone(), [mix(lc, .93, w2), mix(lc, .95, w2), mix(lc + .03, .95, w2), mix(lc + .07, .95, w2)], { out: mix(38, 72, w2), down: mix(14, -4, w2), bend: mix(12, 0, w2) });
+  hands.left.read();
+}
+function resize() {
+  if (renderer.xr.isPresenting) return;
+  renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight;
+  const portrait = clamp((1.25 - camera.aspect) / .8); // step back on a narrow phone so both hands fit
+  camera.fov = mix(48, 66, portrait); camera.position.set(0, mix(1.27, 1.40, portrait), mix(.24, .56, portrait)); camera.lookAt(0, mix(.88, .86, portrait), -.47); camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+
+/* ───────── Page buttons ───────── */
+let xrKind = null;
+function refreshPage() {
+  document.body.classList.toggle('white', mode.white);
+  $('mPass').setAttribute('aria-pressed', !mode.white); $('mWhite').setAttribute('aria-pressed', mode.white);
+  $('note').textContent = xrKind ? 'Put your controllers down, then enter.' : mode.white ? 'Preview: drag an object to pick it up.' : 'Preview: in the headset this is your real room and hands.';
+  bText.write(mode.white ? 'Passthrough' : 'White world', '#15181b', '#ffffff', .0125);
+}
+const nowS = () => performance.now() / 1000;
+$('mPass').onclick = () => { wakeAudio(); demo.user = 0; demo.clock = 0; setWhite(false, nowS()); };
+$('mWhite').onclick = () => { wakeAudio(); demo.user = 0; demo.clock = 0; setWhite(true, nowS()); };
+async function findXR() {
+  const ok = async m => { try { return !!(navigator.xr && await navigator.xr.isSessionSupported(m)); } catch { return false; } };
+  xrKind = await ok('immersive-ar') ? 'immersive-ar' : await ok('immersive-vr') ? 'immersive-vr' : null;
+  $('enter').disabled = !xrKind; $('enter').textContent = xrKind ? 'Enter VR' : 'Open on a Quest to enter VR'; refreshPage();
+}
+navigator.xr?.addEventListener?.('devicechange', findXR);
+$('enter').onclick = async () => {
+  wakeAudio();
+  try {
+    const session = await navigator.xr.requestSession(xrKind, { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'] });
+    // Same session for both worlds: the white world simply covers the passthrough picture, real hands included.
+    mode.canPass = xrKind === 'immersive-ar' && session.environmentBlendMode !== 'opaque';
+    mode.white = !mode.canPass; mode.t = mode.white ? 1 : 0; mode.switched = false; painted = -1; needPlace = true; hudInit = false; seen = -1; hudText = '';
+    for (const hnd of both) { hnd.tracked = false; hnd.lost = 9; hnd.vis = 0; hnd.lock = 0; if (hnd.held) release(hnd, 0, nowS()); }
+    objects.forEach(sendHome);
+    session.addEventListener('end', () => { mode.canPass = true; hud.visible = false; ringTimer.visible = false; stage.position.set(0, .8, -.47); stage.rotation.set(0, 0, 0); tableY = .8; floor.position.y = -.8; floorCol.setTranslationWrtParent({ x: 0, y: -1.3, z: 0 }); demo.user = 0; setTimeout(resize, 50); refreshPage(); });
+    await renderer.xr.setSession(session);
+    renderer.xr.getReferenceSpace().addEventListener('reset', () => { needPlace = true; hudInit = false; });
+    refreshPage();
+  } catch (err) {
+    $('note').textContent = /security|permission|policy/i.test(err.name + err.message) ? 'VR is blocked inside this preview. Open the page at its own web address.' : 'Could not start VR: ' + err.message;
+  }
+};
+
+/* ───────── Main loop ───────── */
+let last = 0, painted = -1;
+function tick(ms, frame) {
+  const now = nowS(), dt = clamp((ms - last) / 1000, 1 / 144, 1 / 40); last = ms;
+  const inXR = renderer.xr.isPresenting && frame;
+  if (inXR) { readXR(frame, now); coach(dt, now); drawHud(dt, now); checkGestures(dt, now); } else { head.pos.copy(camera.position); hud.visible = false; bCap.position.y = .018; runDemo(dt, now); }
+
+  mode.t = clamp(mode.t + (mode.white ? 1 : -1) * dt / .9);
+  if (painted !== mode.t) { painted = mode.t; for (const hnd of both) hnd.paint(ease(mode.t * 1.5 - .1)); }
+  shell.visible = mode.t > 0; shell.position.copy(head.pos); shell.material.uniforms.t.value = mode.t; shell.material.uniforms.fwd.value.copy(inXR ? head.fwd : _a.set(0, 0, -1));
+  world3.visible = mode.t > .3; dots.material.uniforms.t.value = ease(mode.t * 2 - 1);
+  plinth.scale.set(1, 1, 1); world3.position.y = -(1 - ease((mode.t - .3) / .6)) * .25;
+  button.visible = !!inXR && mode.canPass;
+
+  const wantGhost = inXR && seen <= 0;
+  if (wantGhost) poseGhosts(now);
+  for (const hnd of both) hnd.draw(dt, wantGhost && !hnd.tracked ? ghosts[hnd.side] : null);
+  drawFlesh();
+  if (mode.t > .3) stepPhysics(dt, now);
+  renderer.render(scene, camera);
+}
+stage.position.set(0, .8, -.47); floor.position.y = -.8; floorCol.setTranslationWrtParent({ x: 0, y: -1.3, z: 0 });
+objects.forEach(sendHome); resize(); await findXR();
+document.fonts?.ready.then(() => { refreshPage(); hudWhite = null; });
+window.game = { hands, objects, mode, demo, head, stage, setWhite, tick, renderer, phys, press, poseHand, THREE };
+renderer.setAnimationLoop(tick);
+</script>
 </body>
 </html>
