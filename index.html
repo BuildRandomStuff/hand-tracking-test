@@ -25,6 +25,13 @@ button:focus-visible{outline:3px solid #2f6bff;outline-offset:3px}
 #enter[disabled]{background:#5b6167;cursor:default}
 body.white header{color:#14171a}
 </style>
+<script>
+// If anything fails while loading, say so on the page instead of sitting on "Loading…".
+for (const t of ['error', 'unhandledrejection']) addEventListener(t, e => {
+  const n = document.getElementById('note'), m = String(e.reason?.message || e.message || '');
+  if (n && !window.game && m) n.textContent = /webgl/i.test(m) ? 'This browser has 3D graphics (WebGL) turned off, so the game cannot start here.' : 'Could not start: ' + m;
+});
+</script>
 <script type="importmap">
 {"imports":{
 "three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js",
