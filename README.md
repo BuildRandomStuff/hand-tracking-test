@@ -2,7 +2,7 @@
 
 A small WebXR hand tracking game for Meta Quest.
 
-**Play: https://buildrandomstuff.github.io/event_horizon/**
+**Play: https://buildrandomstuff.github.io/hand-tracking-test/**
 
 - **Passthrough:** finds your hands and draws a thin skeleton over them.
 - **White world:** hides your room and your real hands, so only the skeleton shows. Blocks, a ball, a cone and rings to grab, stack and throw.
@@ -14,7 +14,7 @@ A small WebXR hand tracking game for Meta Quest.
 ## Gestures on your computer
 
 1. On the Quest, open the game page and note the 6-letter computer code.
-2. On the computer, open https://buildrandomstuff.github.io/event_horizon/computer.html and type the code.
+2. On the computer, open https://buildrandomstuff.github.io/hand-tracking-test/computer.html and type the code.
 3. Enter VR and hold a gesture for half a second. The computer page types it and says it out loud.
 
 To type into Notepad or any other program, download `type_gestures.py` from the computer page and run it (Python 3.8+, nothing else to install). It types into whichever window is in front.
@@ -29,4 +29,4 @@ On the Quest, turn on hand tracking, open the link in the Quest Browser, press *
 
 The game is `index.html`. Colors, line thickness and dot size are in the `LOOK` block near the top of the script. Every push to `main` updates the live page.
 
-The game that used to live here, Event Horizon: The Last Observatory, is on the [`event-horizon-game`](https://github.com/BuildRandomStuff/event_horizon/tree/event-horizon-game) branch.
+The game that used to live here, Event Horizon: The Last Observatory, is on the [`event-horizon-game`](https://github.com/BuildRandomStuff/hand-tracking-test/tree/event-horizon-game) branch.
