@@ -21,7 +21,7 @@ To type into Notepad or any other program, download `type_gestures.py` from the 
 
 Gestures: thumbs up, thumbs down, peace sign, pointing, fist, open hand, OK sign, rock on, call me. Detection is in `gesture()` in `index.html`; the names are in `link.js`.
 
-Only gesture names are sent, through three free public MQTT relays (broker.emqx.io, broker.hivemq.com and mqtt.eclipseprojects.io; any one is enough). An ESP32 can listen to the same messages on `hand-skeleton/v1/CODE/gesture`.
+Only gesture names are sent, through two free public MQTT relays (broker.emqx.io and broker.hivemq.com; either one is enough). An ESP32 can listen to the same messages on `hand-skeleton/v1/CODE/gesture`.
 
 ## Playing
 

@@ -23,7 +23,7 @@ WORDS = {                # change the right side to anything you like
     "call-me": "Call me",
 }
 
-RELAYS = [("broker.emqx.io", 8883, True), ("broker.hivemq.com", 8883, True), ("mqtt.eclipseprojects.io", 8883, True)]
+RELAYS = [("broker.emqx.io", 8883, True), ("broker.hivemq.com", 8883, True)]
 if os.environ.get("HS_TEST_RELAY"):
     RELAYS = [("127.0.0.1", int(os.environ["HS_TEST_RELAY"]), False)]
 

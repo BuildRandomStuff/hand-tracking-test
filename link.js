@@ -1,4 +1,4 @@
-/* Sends gesture names from the headset to your computer through three free public message relays (any one is enough) (MQTT).
+/* Sends gesture names from the headset to your computer through two free public message relays (either one is enough) (MQTT).
    Both sides use the same 6-letter code. Only gesture names are ever sent. */
 window.GESTURES = {
   'thumbs-up': 'Thumbs up', 'thumbs-down': 'Thumbs down', 'peace': 'Peace sign', 'point': 'Pointing', 'fist': 'Fist',
@@ -9,7 +9,7 @@ window.cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z]/g, '').sli
 window.GestureLink = class {
   constructor(code, role, on = {}) {
     this.topic = 'hand-skeleton/v1/' + code; this.role = role; this.on = on; this.seen = []; this.pcAt = -1e9; this.up = 0;
-    const urls = window.HS_RELAYS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://mqtt.eclipseprojects.io:443/mqtt'];
+    const urls = window.HS_RELAYS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
     this.clients = urls.map(u => {
       const c = mqtt.connect(u, { clientId: 'hs-' + crypto.randomUUID().slice(0, 18), reconnectPeriod: 4000, connectTimeout: 8000, clean: true });
       c.on('connect', () => { c.subscribe(this.topic + (role === 'computer' ? '/gesture' : '/computer')); this.hello(); this.changed(); });
