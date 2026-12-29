@@ -24,6 +24,7 @@ button:focus-visible{outline:3px solid #2f6bff;outline-offset:3px}
 #enter{background:#12a06f;color:#fff;padding:0 26px}
 #enter[disabled]{background:#5b6167;cursor:default}
 body.white header{color:#14171a}
+#pc b{font-size:20px;letter-spacing:.12em}#pcUrl{overflow-wrap:anywhere;text-decoration:underline}#pcHere a{color:inherit;pointer-events:auto;display:inline-block;padding:10px 0}header [hidden]{display:none}
 .go{display:flex;flex-wrap:wrap;gap:12px}
 #bodyBtn{background:#0f1113;color:#fff}
 [hidden]{display:none!important}
@@ -35,6 +36,8 @@ for (const t of ['error', 'unhandledrejection']) addEventListener(t, e => {
   if (n && !window.game && m) n.textContent = /webgl/i.test(m) ? 'This browser has 3D graphics (WebGL) turned off, so the game cannot start here.' : 'Could not start: ' + m;
 });
 </script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js" defer></script>
+<script src="link.js" defer></script>
 <script type="importmap">
 {"imports":{
 "three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js",
@@ -69,6 +72,8 @@ for (const t of ['error', 'unhandledrejection']) addEventListener(t, e => {
 <header>
 <h1>Hand Skeleton</h1>
 <p id="note" role="status">Loading…</p>
+<p id="pc" hidden>Computer code <b id="pcCode"></b> <span id="pcState"></span><br>On your computer, open <span id="pcUrl"></span> and type this code.</p>
+<p id="pcHere"><a href="computer.html">Get gestures on this computer</a></p>
 </header>
 <footer>
 <div class="modes" role="group" aria-label="Preview mode">
@@ -237,6 +242,28 @@ class Hand {
       X.dot(near[i], .0019 * v); X.dot(far[i], .0019 * v); X.line(near[i], far[i], r * .5); if (i) { X.line(near[i - 1], near[i], r * .5); X.line(far[i - 1], far[i], r * .5); X.line(near[i - 1], far[i], r * .4); }
     }
     X.end();
+  }
+  /* Which gesture is this hand making? Returns a name from link.js, or null. */
+  gesture() {
+    if (!this.tracked || this.held) return null;
+    const p = this.pos, size = p[0].distanceTo(p[11]) || .09, ext = [], fold = [];
+    for (const f of FINGERS) {
+      const len = p[f + 1].distanceTo(p[f + 2]) + p[f + 2].distanceTo(p[f + 3]) + p[f + 3].distanceTo(p[f + 4]), straight = p[f + 1].distanceTo(p[f + 4]) / (len || 1);
+      const lean = _a.subVectors(p[f + 1], p[f]).normalize().dot(_b.subVectors(p[f + 4], p[f + 1]).normalize());
+      ext.push(straight > .92 && lean > .45); fold.push(_a.dot(_b.subVectors(p[f + 4], p[f + 2]).normalize()) < .15);
+    }
+    const [i, m, r, l] = ext, [fi, fm, fr, fl] = fold, tl = p[2].distanceTo(p[3]) + p[3].distanceTo(p[4]);
+    const thumb = p[2].distanceTo(p[4]) / (tl || 1) > .93 && p[4].distanceTo(p[6]) / size > .55, dir = _a.subVectors(p[4], p[2]).normalize().y;
+    if (p[4].distanceTo(p[9]) < .026 && m && r && l) return 'ok';
+    if (fi && fm && fr && fl) return !thumb ? 'fist' : dir > .7 ? 'thumbs-up' : dir < -.7 ? 'thumbs-down' : null;
+    if (thumb && l && fi && fm && fr) return 'call-me';
+    if (i && l && fm && fr) return 'rock-on';
+    if (i && m && fr && fl) return 'peace';
+    if (i && fm && fr && fl) return 'point';
+    if (i && m && r && l && thumb && _b.subVectors(p[14], p[0]).normalize().y > .7) {    // open hand held up, palm facing away from you
+      _b.fromArray(this.mats, 4).normalize(); if (_b.dot(head.fwd) < -.4) return 'open-hand';
+    }
+    return null;
   }
   thumbsUp() {
     if (!this.tracked || this.held) return false;
@@ -805,6 +832,28 @@ function setWhite(on, now) {
   if (renderer.xr.isPresenting) { mode.switched = true; say(on ? 'Pick something up. Two thumbs up to go back.' : 'Two thumbs up for the white world', on ? 6 : 4, now); }
   refreshPage();
 }
+/* ───────── Gestures sent to your computer ───────── */
+const GESTURE_HOLD = .45;                              // seconds to hold a gesture before it counts
+const pc = { code: '', link: null, last: '', lastAt: -9, hold: { left: { g: null, t: 0, sent: false, gap: 0 }, right: { g: null, t: 0, sent: false, gap: 0 } } };
+function pcStatus() { $('pcState').textContent = !pc.link ? '' : pc.link.computerHere ? '· computer connected' : pc.link.online ? '· waiting for your computer' : '· connecting…'; }
+function startLink() {
+  if (pc.link || !window.GestureLink || !window.mqtt) return;
+  try { pc.code = cleanCode(localStorage.getItem('hs-code')); } catch {}
+  if (pc.code.length !== 6) { pc.code = newCode(); try { localStorage.setItem('hs-code', pc.code); } catch {} }
+  $('pcCode').textContent = pc.code; $('pcUrl').textContent = new URL('computer.html', location.href).href.split('#')[0].replace('https://', ''); $('pc').hidden = false; $('pcHere').hidden = true;
+  pc.link = new GestureLink(pc.code, 'headset', { status: pcStatus }); setInterval(pcStatus, 2000); pcStatus();
+}
+function watchGestures(dt, now) {
+  for (const hnd of both) {
+    const H = pc.hold[hnd.side], g = hnd.gesture();
+    if (g !== H.g) { H.gap += dt; if (H.gap > .12) { H.g = g; H.t = 0; H.sent = false; H.gap = 0; } continue; }   // ignore one-frame flickers
+    H.gap = 0; if (!g || H.sent) continue; H.t += dt;
+    if (H.t < GESTURE_HOLD) continue; H.sent = true;
+    if (g === pc.last && now - pc.lastAt < 1) continue;  // both hands doing the same thing counts once
+    pc.last = g; pc.lastAt = now;
+    const sent = pc.link?.send(g, hnd.side), name = window.GESTURES?.[g] || g; say(sent && pc.link.computerHere ? name + ', sent to your computer' : name, 1.4, now);
+  }
+}
 let thumbs = 0, thumbsReady = true;
 function checkGestures(dt, now) {
   const up = hands.left.thumbsUp() && hands.right.thumbsUp();
@@ -1003,6 +1052,7 @@ $('mMirror').onclick = () => { mirror.on[mode.white ? 1 : 0] ^= 1; refreshPage()
 async function findXR() {
   const ok = async m => { try { return !!(navigator.xr && await navigator.xr.isSessionSupported(m)); } catch { return false; } };
   xrKind = await ok('immersive-ar') ? 'immersive-ar' : await ok('immersive-vr') ? 'immersive-vr' : null;
+  if (xrKind) startLink();                             // only a headset gets a code
   showBodyBtn(); $('bodyBtn').hidden = xrKind !== 'immersive-ar'; $('enter').disabled = !xrKind; $('enter').textContent = xrKind ? 'Enter VR' : 'Open on a Quest to enter VR'; refreshPage();
 }
 navigator.xr?.addEventListener?.('devicechange', findXR);
@@ -1029,7 +1079,7 @@ let last = 0, painted = -1;
 function tick(ms, frame) {
   const now = nowS(), dt = clamp((ms - last) / 1000, 1 / 144, 1 / 40); last = ms;
   const inXR = renderer.xr.isPresenting && frame;
-  if (inXR) { readXR(frame, now, dt); coach(dt, now); drawHud(dt, now); checkGestures(dt, now); } else { head.pos.copy(camera.position); hud.visible = false; runDemo(dt, now); bodySeen = false; }
+  if (inXR) { readXR(frame, now, dt); coach(dt, now); watchGestures(dt, now); drawHud(dt, now); checkGestures(dt, now); } else { head.pos.copy(camera.position); hud.visible = false; runDemo(dt, now); bodySeen = false; }
 
   mode.t = clamp(mode.t + (mode.white ? 1 : -1) * dt / .9);
   if (painted !== mode.t) { painted = mode.t; for (const hnd of both) hnd.paint(ease(mode.t * 1.5 - .1)); }
@@ -1049,7 +1099,7 @@ function tick(ms, frame) {
 stage.position.set(0, .8, -.47); floor.position.y = -.8; floorCol.setTranslationWrtParent({ x: 0, y: -1.3, z: 0 });
 buildMirror(); objects.forEach(sendHome); resize(); await findXR();
 document.fonts?.ready.then(() => { refreshPage(); hudWhite = null; });
-window.game = { hands, objects, mode, demo, head, stage, setWhite, tick, renderer, phys, press, pressMirror, mirror, arms, poseHand, THREE, camera, body };
+window.game = { hands, objects, mode, demo, head, stage, setWhite, tick, renderer, phys, press, pressMirror, mirror, arms, pc, poseHand, THREE, camera, body };
 renderer.setAnimationLoop(tick);
 </script>
 </body>

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hand Skeleton: computer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@500;600&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#f4f6f7;color:#14171a;font:500 16px/1.5 "Instrument Sans",system-ui,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:28px 20px 48px;display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:28px}
+h1{margin:0;font-size:32px;line-height:1.05;letter-spacing:-.02em;font-weight:600}h2{margin:0 0 10px;font-size:20px;font-weight:600}
+.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:16px;align-items:end;justify-content:space-between}
+.join{display:flex;gap:10px;align-items:end}label{display:grid;gap:4px}
+input{font:600 16px "Instrument Sans",system-ui,sans-serif;min-height:48px;padding:0 14px;border:2px solid #c3ccd1;border-radius:10px;background:#fff;color:inherit;width:100%}
+#code{width:190px;font-size:24px;letter-spacing:.18em;text-transform:uppercase}
+button{font:600 16px "Instrument Sans",system-ui,sans-serif;min-height:48px;padding:0 20px;border:0;border-radius:24px;background:#14171a;color:#fff;cursor:pointer}
+button.go{background:#0b7f57}button.soft{background:#dfe5e8;color:#14171a}
+:focus-visible{outline:3px solid #2f6bff;outline-offset:2px}
+.pad{background:#fff;border:2px solid #14171a;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;min-height:440px}
+.pad header{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:10px 14px;background:#14171a;color:#fff}
+.pad textarea{flex:1;border:0;padding:18px;font:500 24px/1.5 "Instrument Sans",system-ui,sans-serif;resize:none;color:#14171a;background:#fff;outline-offset:-4px}
+.pad button{min-height:44px;background:#fff;color:#14171a;padding:0 16px}
+.row{display:grid;grid-template-columns:112px minmax(0,1fr);gap:10px;align-items:center;margin-bottom:8px}.row input{min-height:44px}
+.acts{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}.check{display:flex;gap:10px;align-items:center;min-height:44px}.check input{width:22px;min-height:22px}
+section.real{grid-column:1/-1;background:#0b7f57;color:#fff;border-radius:12px;padding:22px}section.real ol{margin:0 0 16px;padding-left:22px}section.real button{background:#fff;color:#14171a}
+@media(max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<main>
+<div class="top">
+  <div><h1>Gestures on your computer</h1><div id="status" role="status">Type the 6 letters from the Hand Skeleton page.</div></div>
+  <form class="join" id="join"><label for="code">Code<input id="code" maxlength="6" autocomplete="off" spellcheck="false"></label><button class="go">Connect</button></form>
+</div>
+<div class="pad"><header><span id="last">Notepad</span><button id="clear" type="button">Clear</button></header><textarea id="text" aria-label="Typed gestures"></textarea></div>
+<div>
+  <h2>What each gesture types</h2>
+  <div id="words"></div>
+  <label class="check"><input type="checkbox" id="speak" checked> Say it out loud</label>
+  <div class="acts"><button class="soft" id="test" type="button">Send a test</button></div>
+</div>
+<section class="real">
+  <h2>Type into the real Notepad</h2>
+  <ol><li>Install Python from python.org if you don't have it.</li><li>Download the typing program. Your code and words are already in it.</li><li>Double-click it, then click into Notepad and make a gesture.</li></ol>
+  <button id="get" type="button">Download type_gestures.py</button> <span id="getnote" role="status"></span>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script src="link.js"></script>
+<script>
+{
+  const $ = id => document.getElementById(id), store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+  let words = { ...GESTURES }; try { Object.assign(words, JSON.parse(store.get('hs-words') || '{}')); } catch {}
+  for (const g in GESTURES) {
+    const row = document.createElement('div'); row.className = 'row';
+    const l = document.createElement('label'), i = document.createElement('input'); l.htmlFor = i.id = 'w-' + g; l.textContent = GESTURES[g]; i.value = words[g]; i.maxLength = 200;
+    i.oninput = () => { words[g] = i.value; store.set('hs-words', JSON.stringify(words)); }; row.append(l, i); $('words').append(row);
+  }
+  let link = null;
+  const type = g => {
+    const t = words[g], box = $('text'); if (!t) return; box.value += (box.value && !box.value.endsWith('\n') ? '\n' : '') + t; box.scrollTop = 1e9; $('last').textContent = 'Last: ' + t;
+    if ($('speak').checked && 'speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(t)); }
+  };
+  const join = code => {
+    link?.stop(); link = null; code = cleanCode(code); $('code').value = code;
+    if (code.length !== 6) { $('status').textContent = 'The code is 6 letters. It is on the Hand Skeleton page.'; return; }
+    store.set('hs-pc-code', code); if (!window.mqtt) { $('status').textContent = 'Could not load the messaging library. Check the internet connection and reload.'; return; }
+    $('status').textContent = 'Connecting…';
+    link = new GestureLink(code, 'computer', { gesture: type, status: on => $('status').textContent = on ? 'Connected. Make a gesture in the headset.' : 'Connection lost, trying again…' });
+  };
+  $('join').onsubmit = e => { e.preventDefault(); join($('code').value); };
+  $('clear').onclick = () => { $('text').value = ''; $('last').textContent = 'Notepad'; };
+  $('test').onclick = () => { if (!link?.send('thumbs-up', 'right')) $('status').textContent = 'Connect with your code first, then send a test.'; };
+  $('get').onclick = async () => {
+    const code = cleanCode($('code').value); if (code.length !== 6) { $('getnote').textContent = 'Type your code at the top first.'; $('code').focus(); return; }
+    try {
+      let s = await (await fetch('type_gestures.py')).text(); s = s.replace('CODE = "ABCDEF"', 'CODE = "' + code + '"');
+      s = s.replace(/WORDS = \{[\s\S]*?\n\}/, () => 'WORDS = {                # change the right side to anything you like\n' + Object.keys(GESTURES).map(g => '    ' + JSON.stringify(g) + ': ' + JSON.stringify(words[g]) + ',').join('\n') + '\n}');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([s], { type: 'text/x-python' })); a.download = 'type_gestures.py'; a.click(); $('getnote').textContent = 'Downloaded for code ' + code + '.';
+    } catch { $('getnote').textContent = 'The download failed. Reload the page and try again.'; }
+  };
+  const start = cleanCode(location.hash.slice(1)) || store.get('hs-pc-code'); if (start) { $('code').value = start; join(start); }
+}
+</script>
+</body>
+</html>

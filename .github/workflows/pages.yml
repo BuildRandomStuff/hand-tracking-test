@@ -1,4 +1,4 @@
-# Publishes index.html to GitHub Pages on every push to main.
+# Publishes the game and the computer page to GitHub Pages on every push to main.
 name: Deploy to GitHub Pages
 
 on:
@@ -23,7 +23,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v5
-      - run: mkdir site && cp index.html site/
+      - run: mkdir site && cp index.html computer.html link.js type_gestures.py site/
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
