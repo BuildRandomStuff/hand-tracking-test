@@ -17,7 +17,7 @@ A small WebXR hand tracking game for Meta Quest.
 2. On the computer, open https://buildrandomstuff.github.io/hand-tracking-test/computer.html and type the code.
 3. Enter VR and hold a gesture for half a second. The computer page types it and says it out loud.
 
-To type into Notepad or any other program, download `type_gestures.py` from the computer page and run it (Python 3.8+, nothing else to install). It types into whichever window is in front.
+To type into Notepad, TextEdit, Notes or any other program, download `type_gestures.py` from the computer page and run it (Python 3.8+, nothing else to install). On a Mac, allow Terminal under Privacy & Security, Accessibility. It types into whichever window is in front.
 
 Gestures: thumbs up, thumbs down, peace sign, pointing, fist, open hand, OK sign, rock on, call me. Detection is in `gesture()` in `index.html`; the names are in `link.js`.
 

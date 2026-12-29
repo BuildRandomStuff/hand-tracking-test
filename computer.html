@@ -23,7 +23,7 @@ button.go{background:#0b7f57}button.soft{background:#dfe5e8;color:#14171a}
 .pad button{min-height:44px;background:#fff;color:#14171a;padding:0 16px}
 .row{display:grid;grid-template-columns:112px minmax(0,1fr);gap:10px;align-items:center;margin-bottom:8px}.row input{min-height:44px}
 .acts{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}.check{display:flex;gap:10px;align-items:center;min-height:44px}.check input{width:22px;min-height:22px}
-section.real{grid-column:1/-1;background:#0b7f57;color:#fff;border-radius:12px;padding:22px}section.real ol{margin:0 0 16px;padding-left:22px}section.real button{background:#fff;color:#14171a}
+section.real{grid-column:1/-1;background:#0b7f57;color:#fff;border-radius:12px;padding:22px}section.real ol{margin:0 0 16px;padding-left:22px}code{background:#075c3f;padding:2px 6px;border-radius:5px;overflow-wrap:anywhere}section.real button{background:#fff;color:#14171a}
 @media(max-width:800px){main{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
@@ -41,8 +41,9 @@ section.real{grid-column:1/-1;background:#0b7f57;color:#fff;border-radius:12px;p
   <div class="acts"><button class="soft" id="test" type="button">Send a test</button></div>
 </div>
 <section class="real">
-  <h2>Type into the real Notepad</h2>
-  <ol><li>Install Python from python.org if you don't have it.</li><li>Download the typing program. Your code and words are already in it.</li><li>Double-click it, then click into Notepad and make a gesture.</li></ol>
+  <h2 id="realh">Type into the real Notepad</h2>
+  <ol id="win"><li>Install Python from python.org if you don't have it.</li><li>Download the typing program. Your code and words are already in it.</li><li>Double-click it, then click into Notepad and make a gesture.</li></ol>
+  <ol id="mac" hidden><li>Download the typing program. Your code and words are already in it.</li><li>Open Terminal, paste <code>python3 ~/Downloads/type_gestures.py</code> and press Return. If your Mac offers to install developer tools, accept, then paste it again.</li><li>Click into TextEdit or Notes and make a gesture. The first time, your Mac asks for permission: allow Terminal under System Settings, Privacy &amp; Security, Accessibility.</li></ol>
   <button id="get" type="button">Download type_gestures.py</button> <span id="getnote" role="status"></span>
 </section>
 </main>
@@ -58,6 +59,7 @@ section.real{grid-column:1/-1;background:#0b7f57;color:#fff;border-radius:12px;p
     i.oninput = () => { words[g] = i.value; store.set('hs-words', JSON.stringify(words)); }; row.append(l, i); $('words').append(row);
   }
   let link = null;
+  if (/Mac/.test(navigator.platform)) { $('win').hidden = true; $('mac').hidden = false; $('realh').textContent = 'Type into TextEdit, Notes or any other app'; }
   const type = g => {
     const t = words[g], box = $('text'); if (!t) return; box.value += (box.value && !box.value.endsWith('\n') ? '\n' : '') + t; box.scrollTop = 1e9; $('last').textContent = 'Last: ' + t;
     if ($('speak').checked && 'speechSynthesis' in window) { speechSynthesis.cancel(); speechSynthesis.speak(new SpeechSynthesisUtterance(t)); }

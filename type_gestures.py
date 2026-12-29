@@ -1,7 +1,7 @@
 """Types your VR hand gestures into whatever window you have open, such as Notepad.
 
-1. Run this file (double-click it, or: python type_gestures.py).
-2. Click into Notepad.
+1. Run this file. Windows: double-click it. Mac: in Terminal, python3 ~/Downloads/type_gestures.py
+2. Click into Notepad, TextEdit, Notes or any other program.
 3. Make a gesture in the headset. Close this window to stop.
 
 It needs Python 3.8 or newer and nothing else. It can only ever type the words listed below.
@@ -65,12 +65,21 @@ def type_windows(text):
         print("  Windows blocked the typing. Is the window in front running as administrator?")
 
 
+MAC_SCRIPT = """on run argv
+set words_to_type to item 1 of argv
+set press_return to item 2 of argv
+tell application "System Events"
+keystroke words_to_type
+if press_return is "yes" then key code 36
+end tell
+end run"""
+
+
 def type_mac(text):
-    for part in text.splitlines():
-        script = 'on run a\ntell application "System Events" to keystroke (item 1 of a)\nend run'
-        subprocess.run(["osascript", "-e", script, part], check=False)
-    if text.endswith("\n"):
-        subprocess.run(["osascript", "-e", 'tell application "System Events" to key code 36'], check=False)
+    done = subprocess.run(["osascript", "-e", MAC_SCRIPT, text.rstrip("\n"), "yes" if text.endswith("\n") else "no"], capture_output=True, text=True)
+    if done.returncode:
+        print("  Your Mac blocked the typing. Open System Settings > Privacy & Security > Accessibility,")
+        print("  turn on Terminal, then run this again. (" + done.stderr.strip() + ")", flush=True)
 
 
 def type_linux(text):
@@ -154,7 +163,10 @@ def listen(host, port, secure):
         try:
             sock = socket.create_connection((host, port), timeout=10)
             if secure:
-                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+                context = ssl.create_default_context()
+                if sys.platform == "darwin" and os.path.exists("/etc/ssl/cert.pem"):
+                    context.load_verify_locations("/etc/ssl/cert.pem")     # some Mac Pythons come without certificates
+                sock = context.wrap_socket(sock, server_hostname=host)
             me = "hs-py-" + os.urandom(6).hex()
             sock.sendall(packet(0x10, field("MQTT") + bytes([4, 2]) + struct.pack("!H", 30) + field(me)))
             kind, body = read_packet(sock)
@@ -192,7 +204,7 @@ def listen(host, port, secure):
 if __name__ == "__main__":
     CODE = "".join(c for c in CODE.upper() if c.isalpha())[:6]
     print("Hand Skeleton typing. Code: " + CODE)
-    print("Click into Notepad, then make a gesture. Close this window to stop.\n")
+    print("Click into the window you want to type in, then make a gesture. Close this window to stop.\n")
     for relay in RELAYS:
         threading.Thread(target=listen, args=relay, daemon=True).start()
     try:
