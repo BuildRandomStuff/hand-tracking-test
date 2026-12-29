@@ -69,7 +69,7 @@ for (const t of ['error', 'unhandledrejection']) addEventListener(t, e => {
 </header>
 <footer>
 <div class="modes" role="group" aria-label="Preview mode">
-<button id="mPass" aria-pressed="true">Passthrough</button><button id="mWhite" aria-pressed="false">White world</button>
+<button id="mPass" aria-pressed="true">Passthrough</button><button id="mWhite" aria-pressed="false">White world</button><button id="mMirror" aria-pressed="false">Mirror</button>
 </div>
 <button id="enter" disabled>Enter VR</button>
 </footer>
@@ -85,7 +85,14 @@ const LOOK = {
   jointRadius: 0.0027,     // dot size
   left:  { pass: '#9df5cf', passWrist: '#35c48d', white: '#0b8f62' },
   right: { pass: '#ffffff', passWrist: '#ffe9dc', white: '#15181b' },
+  body: { pass: '#dff1ec', white: '#30383d' },
+  strain: '#ff3b1f',       // joints turn this color when bent the wrong way
   world: '#f4f6f7',
+};
+const BEND = {             // backward bends: the headset under-reports them, so small ones are amplified
+  gain: 2.4,               // 1 = exactly what the headset reports
+  knuckleSlack: 14, jointSlack: 5, thumbSlack: 6,   // degrees of normal flex to leave alone
+  max: 95,
 };
 const THUMBS_HOLD = 0.8;   // seconds to hold two thumbs up
 
@@ -119,6 +126,7 @@ const BONES = [[0, 1], [1, 2], [2, 3], [3, 4]];
 for (const f of FINGERS) BONES.push([0, f], [f, f + 1], [f + 1, f + 2], [f + 2, f + 3], [f + 3, f + 4]);
 BONES.push([5, 10], [10, 15], [15, 20]);               // line across the palm
 const TICKS = [4, 3, 9, 14, 19, 24, 1, 20];            // little side marks
+const FWD = new THREE.Vector3(0, 0, 1), CARP = Array.from({ length: 8 }, () => new THREE.Vector3());
 
 const cyl = new THREE.CylinderGeometry(1, 1, 1, 8, 1);
 const ball = new THREE.SphereGeometry(1, 12, 8);
@@ -135,6 +143,24 @@ function instanced(geo, n, mat) {
   scene.add(m); return m;
 }
 
+/* A bundle of thin lines and dots, refilled every frame. */
+const RIGS = [];
+class Rig {
+  constructor(nLines, nDots, shadow = false) {
+    this.b = instanced(cyl, nLines, new THREE.MeshBasicMaterial()); this.d = instanced(ball, nDots, new THREE.MeshBasicMaterial());
+    this.b.castShadow = this.d.castShadow = shadow; this.nb = this.nd = 0; RIGS.push(this);
+  }
+  begin() { this.nb = this.nd = 0; }
+  line(a, b, r = .0011) { if (this.nb < this.b.instanceMatrix.count) placeBone(this.b, this.nb++, a, b, r); }
+  path(pts, r) { for (let i = 1; i < pts.length; i++) this.line(pts[i - 1], pts[i], r); }
+  dot(p, r = .0028) { if (this.nd < this.d.instanceMatrix.count) this.d.setMatrixAt(this.nd++, _m.compose(p, _q.identity(), _s.setScalar(r))); }
+  end() { this.b.count = this.nb; this.d.count = this.nd; this.b.instanceMatrix.needsUpdate = this.d.instanceMatrix.needsUpdate = true; }
+  color(c) { this.b.material.color.copy(c); this.d.material.color.copy(c); }
+  show(v) { this.b.visible = this.d.visible = v; }
+}
+const STRAIN = new THREE.Color();
+const RING_AT = [[2, .0115], [3, .0105], ...[5, 10, 15, 20].flatMap((f, i) => [[f + 1, .0118 - i * .0006], [f + 2, .0098 - i * .0005], [f + 3, .0086 - i * .0005]])];
+
 class Hand {
   constructor(side) {
     this.side = side; this.bit = side === 'left' ? 4 : 8;
@@ -147,16 +173,29 @@ class Hand {
     this.bones = instanced(cyl, BONES.length + TICKS.length, new THREE.MeshBasicMaterial());
     this.dots = instanced(ball, 25, new THREE.MeshBasicMaterial());
     this.bones.castShadow = this.dots.castShadow = true;
+    this.rings = instanced(new THREE.TorusGeometry(1, .045, 5, 28), 14, new THREE.MeshBasicMaterial());
+    this.extra = new Rig(40, 12);
+    this.over = new Float32Array(25);                  // how far each joint is bent backwards, degrees
+    this.push = [0, 0, 0, 0, 0]; this.latch = [null, null, null, null, null];
+    this.baseB = BONES.concat(TICKS).map(() => new THREE.Color()); this.baseD = new THREE.Color();
     this.paint(0);
   }
   paint(w) {
     const L = LOOK[this.side];
     BONES.forEach(([a, b], i) => {
       const nearWrist = a === 0 || i >= BONES.length - 3;
-      this.bones.setColorAt(i, _c.set(nearWrist ? L.passWrist : L.pass).lerp(_c2.set(L.white), w));
+      this.baseB[i].set(nearWrist ? L.passWrist : L.pass).lerp(_c2.set(L.white), w);
     });
-    TICKS.forEach((_, i) => this.bones.setColorAt(BONES.length + i, _c.set('#d8e4e6').lerp(_c2.set('#8b9499'), w)));
-    for (let i = 0; i < 25; i++) this.dots.setColorAt(i, _c.set('#ffffff').lerp(_c2.set(L.white), w));
+    TICKS.forEach((_, i) => this.baseB[BONES.length + i].set('#d8e4e6').lerp(_c2.set('#8b9499'), w));
+    this.baseD.set('#ffffff').lerp(_c2.set(L.white), w);
+    this.rings.material.color.set(L.passWrist).lerp(_c2.set(L.white), w); this.extra.color(this.rings.material.color);
+    this.tint();
+  }
+  tint() {                                             // color by strain
+    STRAIN.set(LOOK.strain); const k = j => clamp((this.over[j] - 8) / 45);
+    BONES.forEach(([a, b], i) => this.bones.setColorAt(i, _c.copy(this.baseB[i]).lerp(STRAIN, a ? k(a) : 0)));
+    for (let i = BONES.length; i < this.baseB.length; i++) this.bones.setColorAt(i, this.baseB[i]);
+    for (let i = 0; i < 25; i++) this.dots.setColorAt(i, _c.copy(this.baseD).lerp(STRAIN, k(i)));
     this.bones.instanceColor.needsUpdate = this.dots.instanceColor.needsUpdate = true;
   }
   read() {                                             // mats → pos, quat
@@ -171,7 +210,7 @@ class Hand {
     const wantVis = this.tracked ? 1 : ghost ? .55 + .25 * Math.sin(performance.now() / 420) : 0;
     this.vis += (wantVis - this.vis) * Math.min(1, dt * 10);
     const on = this.vis > .02;
-    this.bones.visible = this.dots.visible = on;
+    this.bones.visible = this.dots.visible = this.rings.visible = on; this.extra.show(on);
     if (!on) { if (!this.tracked) this.fresh = true; return; }
     const k = ease(this.lock);
     for (let i = 0; i < 25; i++) {
@@ -193,6 +232,20 @@ class Hand {
       this.dots.setMatrixAt(i, _m.compose(this.show[i], _q.identity(), _s.setScalar(jr * g)));
     }
     this.bones.instanceMatrix.needsUpdate = this.dots.instanceMatrix.needsUpdate = true;
+    RING_AT.forEach(([j, rad], i) => {                 // a thin band around every finger joint
+      _a.subVectors(this.show[j + 1], this.show[j - 1]).normalize();
+      this.rings.setMatrixAt(i, _m.compose(this.show[j], _q.setFromUnitVectors(FWD, _a), _s.setScalar(rad * Math.min(1, this.vis * 1.2))));
+    });
+    this.rings.instanceMatrix.needsUpdate = true;
+    const X = this.extra, S = this.show, v = this.vis; X.begin();
+    X.path([S[6], S[11], S[16], S[21]], r * .6); X.line(S[2], S[6], r * .45);          // knuckle line, thumb web
+    const near = [], far = [];                         // the eight small wrist bones
+    for (let i = 0; i < 4; i++) {
+      const t = i / 3, m = S[5 + i * 5];
+      near.push(CARP[i].copy(S[0]).lerp(m, .36).lerp(_a.copy(S[0]).lerp(S[i < 2 ? 5 : 20], .36), .45)); far.push(CARP[i + 4].copy(S[0]).lerp(m, .72));
+      X.dot(near[i], .0019 * v); X.dot(far[i], .0019 * v); X.line(near[i], far[i], r * .5); if (i) { X.line(near[i - 1], near[i], r * .5); X.line(far[i - 1], far[i], r * .5); X.line(near[i - 1], far[i], r * .4); }
+    }
+    X.end(); this.tint();
   }
   thumbsUp() {
     if (!this.tracked || this.held) return false;
@@ -208,6 +261,58 @@ class Hand {
 }
 const hands = { left: new Hand('left'), right: new Hand('right') };
 const both = [hands.left, hands.right];
+
+/* ───────── Fingers bent the wrong way ─────────
+   The headset fits a normal hand to what it sees, so a finger pushed backwards comes out nearly straight. Two fixes:
+   1. any backward bend it does report is amplified, and
+   2. if your other hand pushes a finger from the palm side, the finger is bent back to stay on top of what pushes it. */
+const DEG = 180 / Math.PI, CHAINS = [[1, 2, 3, 4], ...FINGERS.map(f => [f, f + 1, f + 2, f + 3, f + 4])];
+const PUSHERS = [4, 3, 9, 8, 14, 13, 19, 18, 24, 23];
+const _x = V(), _u = V(), _w = V(), _n = V(), _rq = Q(), _rm = new THREE.Matrix4(), _rt = new THREE.Matrix4();
+const axisX = (h, j) => _x.fromArray(h.mats, j * 16).normalize();        // each joint's hinge
+function backBend(h, a, j, b) {                        // degrees past straight at joint j (positive = backwards)
+  _u.subVectors(h.pos[j], h.pos[a]).normalize(); _w.subVectors(h.pos[b], h.pos[j]).normalize();
+  return Math.atan2(_n.crossVectors(_u, _w).dot(axisX(h, j)), _u.dot(_w)) * DEG;
+}
+function findPush(h, o, f, dt) {                       // is the other hand holding this finger back? → extra degrees
+  const c = CHAINS[f], root = f ? c[1] : c[1], tip = c[c.length - 1], P = h.pos[root]; let want = 0, found = null;
+  if (h.tracked && o.tracked && !h.held) {
+    axisX(h, root); _u.subVectors(P, h.pos[c[0]]).normalize(); _u.addScaledVector(_x, -_u.dot(_x)).normalize(); _n.crossVectors(_x, _u);   // forward, back-of-hand
+    const L = _w.subVectors(h.pos[tip], P).length(), self = Math.atan2(_w.dot(_n), _w.dot(_u)) * DEG;
+    if (self > (h.latch[f] === null ? -25 : -45)) for (const j of PUSHERS) {   // only a finger that is already straight
+      const latched = h.latch[f] === j; if (h.latch[f] !== null && !latched) continue;
+      _w.subVectors(o.pos[j], P); const side = Math.abs(_w.dot(_x)), up = _w.dot(_n), fw = _w.dot(_u), d = Math.hypot(up, fw);
+      if (d < .022 || d > L + .022 || side > (latched ? .032 : .016)) continue;
+      const lift = Math.atan2(up, fw) * DEG + Math.asin(Math.min(1, .015 / d)) * DEG - self;   // where the finger must be to rest on the pusher
+      if (latched ? lift > -30 && lift < 150 : lift > -28 && lift < 9) { found = j; want = clamp(lift - 5, 0, BEND.max); break; }
+    }
+  }
+  h.latch[f] = found; h.push[f] += (want - h.push[f]) * Math.min(1, dt * (want > h.push[f] ? 22 : 9));
+}
+function twist(h, chain, i, deg) {                     // rotate everything past joint i
+  if (deg < .05) return; const j = chain[i], P = h.pos[j];
+  _rq.setFromAxisAngle(axisX(h, j), deg / DEG); _rm.makeRotationFromQuaternion(_rq);
+  for (let k = i; k < chain.length; k++) {
+    const q = chain[k]; if (k > i) h.pos[q].sub(P).applyQuaternion(_rq).add(P);
+    _rt.fromArray(h.mats, q * 16).premultiply(_rm).setPosition(h.pos[q]).toArray(h.mats, q * 16);
+  }
+}
+function bendBack(dt) {
+  const [L, R] = both; for (let f = 0; f < 5; f++) { findPush(L, R, f, dt); findPush(R, L, f, dt); }
+  for (const h of both) {
+    if (!h.tracked) { h.over.fill(0); continue; }
+    CHAINS.forEach((c, f) => {
+      const joints = f ? [1, 2, 3] : [1, 2], plan = joints.map(i => {
+        const seen = backBend(h, c[i - 1], c[i], c[i + 1]), slack = f === 0 ? (i === 2 ? BEND.thumbSlack : 25) : i === 1 ? BEND.knuckleSlack : BEND.jointSlack;
+        return [i, seen, Math.max(0, seen - slack) * (BEND.gain - 1), slack];
+      });
+      for (const [i, seen, amp, slack] of plan) {
+        const share = f ? [0, .8, .12, .08][i] : [0, .45, .55][i], add = Math.min(Math.max(amp, h.push[f] * share), Math.max(0, BEND.max - Math.max(0, seen)));
+        twist(h, c, i, add); h.over[c[i]] = mix(h.over[c[i]], Math.max(0, seen - slack) + add, Math.min(1, dt * 14));
+      }
+    });
+  }
+}
 
 /* A made-up hand: used for the "hold your hands here" ghost and for the on-screen preview. */
 const SPEC = [ // metacarpal offset, bone lengths, sideways splay (right hand, fingers along -Z)
@@ -233,7 +338,7 @@ function poseHand(out, side, root, curls, thumb) {     // curls: 4 numbers 0–1
   chain(1, [.046, .034, .027], [thumb.bend * .5, thumb.bend]);
   SPEC.forEach(([o, len, splay], f) => {
     p.fromArray(o); q.setFromEuler(_e.set(0, splay * RAD, 0));
-    const c = curls[f]; chain(FINGERS[f], len, [85 * c, 100 * c, 65 * c]);
+    const c = curls[f]; chain(FINGERS[f], len, c < 0 ? [70 * c, 22 * c, 18 * c] : [85 * c, 100 * c, 65 * c]);
   });
   for (let i = 0; i < 25; i++) out.pos[i].fromArray(out.mats, i * 16 + 12);
 }
@@ -463,6 +568,243 @@ function sound(kind, vol = 1) {
   o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len);
 }
 
+/* ───────── Your body ─────────
+   Uses the headset's own body tracking when the browser offers it. Otherwise it works the body out from your head and hands. */
+const SIDES = ['left', 'right'];
+const B = {}; for (const k of ['hips', 'sl', 'sm', 'su', 'chest', 'neck', ...SIDES.flatMap(s => ['sh', 'el', 'wr', 'hip', 'knee', 'ank', 'toe'].map(k => k + s))]) B[k] = V();
+const BODY_JOINTS = { hips: 'hips', sl: 'spine-lower', sm: 'spine-middle', su: 'spine-upper', chest: 'chest', neck: 'neck' };
+for (const s of SIDES) Object.assign(BODY_JOINTS, { ['sh' + s]: s + '-arm-upper', ['el' + s]: s + '-arm-lower', ['wr' + s]: s + '-hand-wrist', ['hip' + s]: s + '-upper-leg', ['knee' + s]: s + '-lower-leg', ['ank' + s]: s + '-foot-ankle', ['toe' + s]: s + '-foot-ball' });
+const body = { B, yaw: null, tracked: false, height: 1.6 };
+let bodySeen = false;
+function readBody(frame, ref) {
+  bodySeen = false; const b = frame.body; if (!b) return;
+  try {
+    let got = 0; const need = new Set(['hips', 'chest', 'neck', 'shleft', 'shright', 'elleft', 'elright']); body.noLegs = false;
+    for (const k in BODY_JOINTS) {
+      const sp = b.get(BODY_JOINTS[k]), p = sp && frame.getPose(sp, ref);
+      if (p) { const t = p.transform.position; B[k].set(t.x, t.y, t.z); got++; }
+      else if (need.has(k)) return; else if (/^(hip|knee|ank|toe)(left|right)/.test(k)) body.noLegs = true;
+      else if (k[0] === 's') B[k].copy(B.hips).lerp(B.chest, { sl: .25, sm: .5, su: .75 }[k] ?? .5);
+    }
+    bodySeen = B.neck.distanceTo(head.pos) < .6;       // ignore nonsense while it is still warming up
+  } catch { bodySeen = false; }
+}
+function twoBone(out, a, b, l1, l2, pole) {            // elbow or knee between a and b
+  _u.subVectors(b, a); let d = _u.length() || .001; _u.divideScalar(d); const k = Math.max(1, d / ((l1 + l2) * .998)); l1 *= k; l2 *= k;
+  const x = (l1 * l1 - l2 * l2 + d * d) / (2 * d), y = Math.sqrt(Math.max(0, l1 * l1 - x * x));
+  _w.copy(pole).addScaledVector(_u, -pole.dot(_u)).normalize(); out.copy(a).addScaledVector(_u, x).addScaledVector(_w, y);
+}
+const Rt = V(), Up = V(0), Bk = V(), pole = V();
+function guessBody(dt, eye, quat, floorY) {
+  body.height = Math.max(body.height * .9999, eye.y - floorY); const s = eye.y - floorY > 1.32 ? clamp((eye.y - floorY) / 1.6, .82, 1.15) : .95;
+  _a.set(0, 0, -1).applyQuaternion(quat); let yawT = Math.atan2(-_a.x, -_a.z);
+  if (hands.left.tracked && hands.right.tracked) {     // shoulders follow your hands as well as your head
+    _b.addVectors(hands.left.pos[0], hands.right.pos[0]).multiplyScalar(.5).sub(eye).setY(0);
+    if (_b.length() > .15) { let d = Math.atan2(-_b.x, -_b.z) - yawT; d = Math.atan2(Math.sin(d), Math.cos(d)); yawT += clamp(d, -1, 1) * .45; }
+  }
+  body.yaw ??= yawT; let d = Math.atan2(Math.sin(yawT - body.yaw), Math.cos(yawT - body.yaw)); body.yaw += d * Math.min(1, dt * (Math.abs(d) > .9 ? 7 : 2.6));
+  Rt.set(Math.cos(body.yaw), 0, -Math.sin(body.yaw)); Bk.set(Math.sin(body.yaw), 0, Math.cos(body.yaw)); Up.set(0, 1, 0);
+  const at = (o, p, x, y, z) => o.copy(p).addScaledVector(Rt, x * s).addScaledVector(Up, y * s).addScaledVector(Bk, z * s);
+  _p.set(0, -.045, .095).applyQuaternion(quat).multiplyScalar(s).add(eye);
+  at(B.neck, _p, 0, -.105, .012); at(B.chest, B.neck, 0, -.12, .02);
+  at(B.hips, B.neck, 0, -.50, 0); B.hips.y = Math.max(B.hips.y, floorY + .10);
+  const sq = B.chest.y - B.hips.y;
+  for (const [k, t, z] of [['sl', .28, -.012], ['sm', .54, 0], ['su', .78, .014]]) B[k].copy(B.hips).addScaledVector(Up, sq * t).addScaledVector(Bk, z);
+  for (const side of SIDES) {
+    const g = side === 'left' ? -1 : 1, h = hands[side];
+    at(B['sh' + side], B.neck, g * .175, -.055, .012);
+    if (!h.tracked && h.lost > .3) at(B['wr' + side], B['sh' + side], g * .07, -.52, -.09); else B['wr' + side].copy(h.pos[0]);
+    const reach = _a.subVectors(B['wr' + side], B['sh' + side]).length(); if (reach > .5 * s) B['sh' + side].addScaledVector(_a, Math.min(.05, reach - .5 * s) / reach);
+    pole.copy(Up).negate().addScaledVector(Rt, g * .55).addScaledVector(Bk, .35); twoBone(B['el' + side], B['sh' + side], B['wr' + side], .285 * s, .255 * s, pole);
+  }
+  guessLegs(s, floorY);
+}
+function guessLegs(s, floorY) {
+  const hipH = B.hips.y - floorY, low = clamp((.86 * s - hipH) / .35);    // sitting or crouching puts the feet forward
+  for (const side of SIDES) {
+    const g = side === 'left' ? -1 : 1;
+    B['hip' + side].copy(B.hips).addScaledVector(Rt, g * .088 * s).addScaledVector(Up, -.045 * s);
+    B['ank' + side].copy(B.hips).setY(floorY + .08).addScaledVector(Rt, g * .105 * s).addScaledVector(Bk, .02 - low * .40);
+    B['toe' + side].copy(B['ank' + side]).setY(floorY + .02).addScaledVector(Bk, -.13 * s).addScaledVector(Rt, g * .03);
+    pole.copy(Bk).negate().addScaledVector(Up, .4 * low).addScaledVector(Rt, g * .1); twoBone(B['knee' + side], B['hip' + side], B['ank' + side], .415 * s, .405 * s, pole);
+  }
+}
+
+const torso = new Rig(460, 140), skull = new Rig(260, 60), arms = { left: new Rig(24, 12, true), right: new Rig(24, 12, true) };
+/* The skull, drawn once in head space: x right, y up, z towards the back, origin between the eyes. */
+const SK = [];
+{
+  const P = (x, y, z) => new THREE.Vector3(x, y, z), path = (...p) => { for (let i = 1; i < p.length; i++) SK.push([p[i - 1], p[i]]); };
+  const c = P(0, .043, .088), R = P(.071, .083, .098);
+  const on = (lon, lat) => P(c.x + R.x * Math.cos(lat) * Math.sin(lon), c.y + R.y * Math.sin(lat), c.z - R.z * Math.cos(lat) * Math.cos(lon));
+  const sweep = (f, a, b, n) => path(...Array.from({ length: n + 1 }, (_, i) => f(a + (b - a) * i / n)));
+  for (const lon of [0, 38, 76, 114, 150, -38, -76, -114, -150, 180]) sweep(t => on(lon * RAD, t), (Math.abs(lon) < 60 ? -.12 : -.55), Math.PI / 2, 7);
+  for (const lat of [-.12, .42, .92]) sweep(t => on(t, lat), 0, Math.PI * 2, 22);
+  for (const g of [-1, 1]) {
+    sweep(t => P(g * .032 + Math.cos(t) * .0195, Math.sin(t) * .017 - .002, .002 + Math.abs(Math.cos(t)) * .004), 0, Math.PI * 2, 12);
+    path(P(0, -.014, -.006), P(g * .011, -.044, -.001), P(0, -.047, -.006));
+    path(P(g * .0515, -.004, .010), P(g * .058, -.026, .022), P(g * .066, -.024, .055), P(g * .069, -.018, .088));
+    path(P(g * .058, -.026, .022), P(g * .034, -.044, .006), P(g * .026, -.060, .003), P(0, -.062, -.005));
+    path(P(g * .067, -.026, .084), P(g * .060, -.060, .078), P(g * .054, -.088, .060), P(g * .030, -.112, .018), P(0, -.116, .004));
+    path(P(g * .054, -.088, .060), P(g * .026, -.080, .008), P(0, -.081, -.001));
+  }
+  for (let i = -4; i <= 4; i++) { const x = i * .0055, z = -.004 + x * x * 12; path(P(x, -.061, z), P(x, -.069, z)); path(P(x, -.072, z), P(x, -.080, z)); }
+}
+const HM = new THREE.Matrix4(), curve = new THREE.CatmullRomCurve3([B.hips, B.sl, B.sm, B.su, B.chest, B.neck], false, 'centripetal'), pt = Array.from({ length: 12 }, V), VERT = 17;
+const spine = Array.from({ length: VERT + 1 }, V), front = Array.from({ length: 10 }, () => [V(), V()]);
+function drawBody(dt, now, inXR) {
+  const floorY = 0, eye = inXR ? head.pos : _demoEye, quat = inXR ? head.quat : _demoQuat;
+  if (bodySeen) {
+    _a.subVectors(B.shright, B.shleft).setY(0).normalize(); Rt.copy(_a); Up.set(0, 1, 0); Bk.crossVectors(Rt, Up); body.yaw = Math.atan2(Bk.x, Bk.z);
+    for (const s of SIDES) if (hands[s].tracked) B['wr' + s].copy(hands[s].pos[0]);
+    if (body.noLegs) guessLegs(1, floorY);
+  } else guessBody(dt, eye, quat, floorY);
+  body.tracked = bodySeen;
+  const w = ease(mode.t * 1.5 - .1); torsoCol.set(LOOK.body.pass).lerp(_c2.set(LOOK.body.white), w); torso.color(torsoCol); skull.color(torsoCol);
+
+  /* torso frame that leans with you */
+  const X = Rt, Y = _y.subVectors(B.neck, B.sm).normalize(), Z = _z.crossVectors(X, Y).normalize();
+  const put = (o, p, x, y, z) => o.copy(p).addScaledVector(X, x).addScaledVector(Y, y).addScaledVector(Z, z);
+  torso.begin();
+  for (let i = 0; i <= VERT; i++) curve.getPoint(i / VERT, spine[i]);
+  for (let i = 0; i <= VERT; i++) {
+    const v = spine[i], k = 1.25 - i / VERT * .5; torso.dot(v, .0042 * k); if (i) torso.line(spine[i - 1], v, .0016);
+    torso.line(put(pt[0], v, -.020 * k, 0, .006), put(pt[1], v, .020 * k, 0, .006), .0009); torso.line(v, put(pt[2], v, 0, -.012 * k, .030 * k), .0009);
+  }
+  /* ribs */
+  const air = 1 + .022 * Math.sin(now * 1.5);
+  for (let i = 0; i < 10; i++) {
+    const t = i / 9, base = curve.getPoint(.99 - t * .52, pt[3]), wide = (.062 + .082 * Math.sin(Math.min(1, t * 1.25) * Math.PI / 2) - .02 * t * t) * air, deep = (.085 + .095 * Math.sin(Math.min(1, t * 1.2) * Math.PI / 2) - .03 * t * t) * air;
+    const end = i < 7 ? 2.88 : i === 7 ? 2.5 : i === 8 ? 2.15 : 1.75, drop = .035 + .05 * t;
+    for (let g = 0; g < 2; g++) {
+      const sg = g ? 1 : -1; pt[4].copy(base);
+      for (let k = 1; k <= 7; k++) {
+        const a = end * k / 7; put(pt[5], base, sg * wide * Math.sin(a), -drop * Math.sin(a * .55) , .012 * Math.sin(a * 2) * (a < 1.57 ? 1 : 0) - deep * (1 - Math.cos(a)) / 2);
+        torso.line(pt[4], pt[5], .0010); pt[4].copy(pt[5]);
+      }
+      front[i][g].copy(pt[5]); if (i < 7) torso.dot(pt[5], .0022);
+    }
+  }
+  const stern = i => pt[6 + i].addVectors(front[i * 2][0], front[i * 2][1]).multiplyScalar(.5);
+  const st = [stern(0), stern(1), stern(2), stern(3)]; torso.path(st, .0022); st.forEach(p => torso.dot(p, .0036));
+  for (let i = 0; i < 7; i++) for (let g = 0; g < 2; g++) torso.line(front[i][g], pt[4].copy(st[Math.floor(i / 2)]).lerp(st[Math.min(3, Math.ceil(i / 2))], i % 2 ? .5 : 0), .0008);
+  for (let g = 0; g < 2; g++) { torso.line(front[7][g], front[6][g], .0008); torso.line(front[8][g], front[7][g], .0008); }
+  /* shoulders */
+  SIDES.forEach((side, g) => {
+    const sg = g ? 1 : -1, sh = B['sh' + side];
+    torso.path([st[0], put(pt[0], pt[1].copy(st[0]).lerp(sh, .5), 0, .018, -.004), put(pt[2], sh, 0, .018, 0)], .0015);
+    put(pt[0], curve.getPoint(.93, pt[5]), sg * .062, 0, .052); put(pt[1], curve.getPoint(.70, pt[5]), sg * .082, 0, .062); put(pt[2], sh, 0, .012, .020);
+    torso.path([pt[2], pt[0], pt[1], pt[2]], .0010); torso.line(pt[2], put(pt[5], pt[0], sg * .004, -.035, .006), .0010);
+    torso.dot(sh, .0075);
+  });
+  /* pelvis */
+  const H = B.hips; for (const sg of [-1, 1]) {
+    const loop = [[.012, .035, .055], [.062, .085, .050], [.115, .088, .010], [.128, .052, -.038], [.088, .000, -.052], [.018, -.052, -.062], [.050, -.088, -.012], [.060, -.040, .040], [.012, .035, .055]];
+    loop.forEach((q, i) => { put(pt[i % 2], H, sg * q[0], q[1], q[2]); if (i) torso.line(pt[(i + 1) % 2], pt[i % 2], .0014); });
+    put(pt[0], H, sg * .012, .035, .055); torso.line(pt[0], put(pt[1], H, 0, -.055, .058), .0012);
+  }
+  put(pt[0], H, -.018, -.052, -.062); torso.line(pt[0], put(pt[1], H, .018, -.052, -.062), .0016);
+  /* legs */
+  SIDES.forEach((side, g) => {
+    const sg = g ? 1 : -1, hp = B['hip' + side], kn = B['knee' + side], an = B['ank' + side], toe = B['toe' + side];
+    torso.dot(hp, .0085); torso.dot(kn, .0065); torso.dot(an, .0050);
+    pt[0].copy(hp).addScaledVector(X, sg * .042).addScaledVector(Up, -.02); torso.line(hp, pt[0], .0016);
+    pt[1].copy(kn).lerp(pt[0], .12); torso.line(pt[0], pt[1], .0018);
+    const kL = pt[2].copy(kn).addScaledVector(X, sg * .030), kM = pt[3].copy(kn).addScaledVector(X, -sg * .030);
+    torso.line(pt[1], kL, .0012); torso.line(pt[1], kM, .0012); torso.line(kL, kM, .0010);
+    const aL = pt[4].copy(an).addScaledVector(X, sg * .026), aM = pt[5].copy(an).addScaledVector(X, -sg * .024);
+    torso.line(kM, aM, .0017); torso.line(kL, aL, .0010); torso.line(aL, aM, .0010);
+    const f = pt[6].subVectors(toe, an).setY(0).normalize(), sd = pt[7].crossVectors(f, Up).normalize();
+    pt[8].copy(an).addScaledVector(f, -.055).setY(Math.max(toe.y, an.y - .075)); torso.line(aL, pt[8], .0011); torso.line(aM, pt[8], .0011);
+    for (let i = 0; i < 5; i++) {
+      const x = (i - 2) * .017; pt[9].copy(toe).addScaledVector(sd, x).addScaledVector(f, -.004 * Math.abs(i - 2)); torso.line(an, pt[9], .0009); torso.dot(pt[9], .0024);
+      torso.line(pt[9], pt[10].copy(pt[9]).addScaledVector(f, .040 - .004 * Math.abs(i - 2)), .0009);
+    }
+  });
+  torso.end();
+  /* arms: the two forearm bones really cross when you turn your palm */
+  SIDES.forEach((side, g) => {
+    const A = arms[side], h = hands[side], sg = g ? 1 : -1, sh = B['sh' + side], el = B['el' + side], wr = pt[11].copy(B['wr' + side]);
+    if (h.tracked) wr.copy(h.show[0]);
+    A.begin(); A.color(h.rings.material.color);
+    const hinge = pt[0].crossVectors(pt[1].subVectors(el, sh), pt[2].subVectors(wr, el)); if (hinge.lengthSq() < 2e-4) hinge.copy(X).multiplyScalar(1); hinge.normalize().multiplyScalar(sg);
+    if (hinge.dot(X) * sg < -.3) hinge.negate();
+    const thumbSide = pt[3]; if (h.tracked) thumbSide.fromArray(h.mats).multiplyScalar(-sg).normalize(); else thumbSide.copy(X).multiplyScalar(-sg * .3).addScaledVector(Z, -1).normalize();
+    const eO = pt[4].copy(el).addScaledVector(hinge, .026), eI = pt[5].copy(el).addScaledVector(hinge, -.026), neckH = pt[6].copy(el).lerp(sh, .13);
+    A.line(sh, neckH, .0020); A.line(neckH, eO, .0013); A.line(neckH, eI, .0013); A.line(eO, eI, .0012);
+    const wR = pt[7].copy(wr).addScaledVector(thumbSide, .021), wU = pt[8].copy(wr).addScaledVector(thumbSide, -.021);
+    const bow = (a, b, r) => { let p = pt[9].copy(a); for (let i = 1; i <= 5; i++) { const t = i / 5; pt[10].copy(a).lerp(b, t).addScaledVector(pt[2].subVectors(b, a).cross(hinge).normalize(), 0).addScaledVector(thumbSide, .010 * Math.sin(t * Math.PI) * (r > .0014 ? 1 : -.5)); A.line(p, pt[10], r); p.copy(pt[10]); } };
+    bow(eO, wR, .0015); bow(eI, wU, .0013); A.line(wR, wU, .0010); A.line(wR, wr, .0010); A.line(wU, wr, .0010);
+    A.dot(sh, .0070); A.dot(el, .0050); A.dot(eO, .0034); A.dot(eI, .0034); A.dot(wR, .0028); A.dot(wU, .0028);
+    A.end();
+  });
+  /* skull and neck: only ever seen in the mirror */
+  skull.begin(); HM.compose(eye, quat, _s.setScalar(1));
+  for (const [a, b] of SK) skull.line(pt[0].copy(a).applyMatrix4(HM), pt[1].copy(b).applyMatrix4(HM), .0011);
+  pt[2].set(0, -.035, .115).applyMatrix4(HM); pt[4].copy(B.neck).lerp(pt[2], .5).addScaledVector(Z, -.008);
+  for (let i = 0; i <= 7; i++) { const t = i / 7; pt[3].copy(B.neck).multiplyScalar((1 - t) * (1 - t)).addScaledVector(pt[4], 2 * t * (1 - t)).addScaledVector(pt[2], t * t); skull.dot(pt[3], .0032); if (i) skull.line(pt[5], pt[3], .0014); skull.line(put(pt[6], pt[3], -.016, 0, .004), put(pt[7], pt[3], .016, 0, .004), .0009); pt[5].copy(pt[3]); }
+  skull.end();
+  const some = inXR ? seen > 0 || bodySeen : true, vr = !!inXR;
+  body.vis = clamp((body.vis || 0) + (some ? 3 : -3) * dt);
+  torso.show(vr && body.vis > .5); skull.show(false);
+  for (const s of SIDES) arms[s].show((vr ? body.vis > .5 && (bodySeen || hands[s].tracked) : mode.t > .4));
+}
+const torsoCol = new THREE.Color(), _y = V(), _z = V(), _demoEye = new THREE.Vector3(0, 1.25, .04), _demoQuat = Q().setFromEuler(new THREE.Euler(-.22, 0, 0));
+
+/* ───────── The mirror ───────── */
+const mirror = { on: [0, 1], k: 0, w: 1.0, h: 1.95, twins: [], inv: { value: new THREE.Matrix4() }, half: { value: new THREE.Vector2() } };
+const mirrorG = new THREE.Group(), glass = new THREE.Mesh(new THREE.PlaneGeometry(mirror.w, mirror.h), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+glass.renderOrder = -9; mirrorG.add(glass); mirrorG.position.z = -.66; stage.add(mirrorG);
+const frameMat = new THREE.MeshBasicMaterial();
+for (const [x, y, w, h] of [[0, mirror.h / 2, mirror.w + .02, .012], [0, -mirror.h / 2, mirror.w + .02, .012], [mirror.w / 2, 0, .012, mirror.h], [-mirror.w / 2, 0, .012, mirror.h]]) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, .014), frameMat); m.position.set(x, y, 0); mirrorG.add(m);
+}
+const beyond = new THREE.Group(); beyond.matrixAutoUpdate = false; scene.add(beyond);
+function mirrorMat(src, bold = '') {                              // same material, but only visible through the glass
+  const m = src.clone(); m.transparent = true; m.depthWrite = true;
+  m.onBeforeCompile = sh => {
+    sh.uniforms.mInv = mirror.inv; sh.uniforms.mHalf = mirror.half;
+    sh.vertexShader = 'varying vec3 vWm;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + bold).replace('#include <project_vertex>', `#include <project_vertex>
+      vec4 wmp = vec4(transformed, 1.);
+      #ifdef USE_INSTANCING
+        wmp = instanceMatrix * wmp;
+      #endif
+      vWm = (modelMatrix * wmp).xyz;`);
+    sh.fragmentShader = 'varying vec3 vWm; uniform mat4 mInv; uniform vec2 mHalf;\n' + sh.fragmentShader.replace('void main() {', `void main() {
+      vec3 mp = (mInv * vec4(vWm, 1.)).xyz, mc = (mInv * vec4(cameraPosition, 1.)).xyz;
+      vec2 mh = mix(mc, mp, mc.z / (mc.z - mp.z)).xy;
+      if (mc.z < 0. || mp.z > 0. || abs(mh.x) > mHalf.x || abs(mh.y) > mHalf.y) discard;`);
+  };
+  m.customProgramCacheKey = () => 'mirror' + bold; return m;
+}
+function buildMirror() {
+  const add = (src, live) => {
+    const t = src.isInstancedMesh ? new THREE.InstancedMesh(src.geometry, mirrorMat(src.material, src.geometry === cyl ? 'transformed.xz *= 1.8;' : src.geometry === ball ? 'transformed *= 1.35;' : ''), src.instanceMatrix.count) : new THREE.Mesh(src.geometry, mirrorMat(src.material));
+    if (src.isInstancedMesh) { t.instanceMatrix = src.instanceMatrix; t.instanceColor = src.instanceColor; }
+    t.frustumCulled = false; t.matrixAutoUpdate = false; t.renderOrder = -8; beyond.add(t); mirror.twins.push({ src, t, live });
+  };
+  for (const h of both) for (const m of [h.bones, h.dots, h.rings]) add(m, () => m.visible);
+  for (const h of both) for (const m of [h.extra.b, h.extra.d]) add(m, () => m.visible);
+  for (const s of SIDES) for (const m of [arms[s].b, arms[s].d]) add(m, () => body.vis > .5);
+  for (const m of [torso.b, torso.d, skull.b, skull.d]) add(m, () => body.vis > .5);
+  for (const o of objects) add(o.mesh, () => world3.visible); add(peg, () => world3.visible);
+}
+function drawMirror(dt, inXR) {
+  mirror.k = clamp(mirror.k + (mirror.on[mode.white ? 1 : 0] ? 1.6 : -2.2) * dt); const k = ease(mirror.k), w = ease(mode.t * 1.5 - .1);
+  mirrorG.visible = beyond.visible = k > .01; if (k <= .01) return;
+  mirrorG.position.y = -tableY + .04 + mirror.h / 2; mirrorG.scale.set(1, k, 1);
+  glass.material.color.set('#081014').lerp(_c.set('#e2eaed'), w); glass.material.opacity = mix(.5, .9, w); frameMat.color.set('#dff1ec').lerp(_c.set('#ffffff'), w).lerp(_c.set('#b9c4c9'), w);
+  mirrorG.updateWorldMatrix(true, false); _m.copy(mirrorG.matrixWorld); _m.decompose(_a, _q, _b); _m.compose(_a, _q, _s.setScalar(1));
+  mirror.inv.value.copy(_m).invert(); mirror.half.value.set(mirror.w / 2, mirror.h / 2 * k);
+  beyond.matrix.copy(_m).multiply(_rm.makeScale(1, 1, -1)).multiply(mirror.inv.value); beyond.matrixWorldNeedsUpdate = true;
+  scene.updateMatrixWorld();
+  for (const { src, t, live } of mirror.twins) {
+    t.visible = live(); if (!t.visible) continue;
+    if (src.isInstancedMesh) { t.count = src.count; t.instanceColor = src.instanceColor; } else { t.matrix.copy(src.matrixWorld); t.matrixWorldNeedsUpdate = true; }
+    t.material.color.copy(src.material.color);
+  }
+}
+
 /* ───────── Floating message ───────── */
 function label(w, hgt, px) {
   const c = document.createElement('canvas'); c.width = w * px; c.height = hgt * px;
@@ -495,18 +837,23 @@ const ringTimer = new THREE.Mesh(new THREE.PlaneGeometry(.07, .07), new THREE.Sh
 }));
 ringTimer.renderOrder = 21; ringTimer.visible = false; scene.add(ringTimer);
 
-const button = new THREE.Group(); button.position.set(.34, 0, .1); stage.add(button);
-const bBase = new THREE.Mesh(new THREE.CylinderGeometry(.036, .038, .012, 48), new THREE.MeshLambertMaterial({ color: '#dfe4e7' }));
-bBase.position.y = .006; bBase.castShadow = bBase.receiveShadow = true;
-const bCap = new THREE.Mesh(new THREE.CylinderGeometry(.027, .027, .016, 48), new THREE.MeshLambertMaterial({ color: '#12a06f' }));
-bCap.castShadow = true; button.add(bBase, bCap);
-const bText = label(.13, .022, 3000); bText.rotation.x = -.9; bText.position.set(0, .012, .058); bText.material.depthTest = true; button.add(bText);
-phys.createCollider(RAPIER.ColliderDesc.cylinder(.01, .037).setTranslation(.34, .01, .1), fixed);
-const press = { armed: false, depth: 0 };
+function makeButton(x, z, color, act) {
+  const g = new THREE.Group(); g.position.set(x, 0, z); stage.add(g);
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(.036, .038, .012, 48), new THREE.MeshLambertMaterial({ color: '#dfe4e7' }));
+  base.position.y = .006; base.castShadow = base.receiveShadow = true;
+  const cap = new THREE.Mesh(new THREE.CylinderGeometry(.027, .027, .016, 48), new THREE.MeshLambertMaterial({ color })); cap.castShadow = true; cap.position.y = .018;
+  const text = label(.13, .022, 3000); text.rotation.x = -.9; text.position.set(0, .012, .052); text.material.depthTest = true;
+  g.add(base, cap, text);
+  phys.createCollider(RAPIER.ColliderDesc.cylinder(.01, .037).setTranslation(x, .01, z), fixed);
+  return { g, cap, text, act, armed: false, depth: 0 };
+}
+const press = makeButton(.36, .12, '#12a06f', now => setWhite(!mode.white, now));
+const pressMirror = makeButton(.36, -.01, '#2f6bff', () => { mirror.on[mode.white ? 1 : 0] ^= 1; refreshPage(); });
+const buttons = [press, pressMirror];
 
 function setWhite(on, now) {
   if (on === mode.white || (!on && !mode.canPass && renderer.xr.isPresenting)) return;
-  mode.white = on; press.armed = false;
+  mode.white = on; for (const B of buttons) B.armed = false;
   sound(on ? 'toWhite' : 'toPass');
   if (on) { if (renderer.xr.isPresenting) placeStage(false); objects.forEach((o, i) => { sendHome(o); o.pop = -i * .12; }); }
   else for (const hnd of both) if (hnd.held) release(hnd, 0, now);
@@ -523,20 +870,21 @@ function checkGestures(dt, now) {
     ringTimer.position.addVectors(hands.left.pos[4], hands.right.pos[4]).multiplyScalar(.5); ringTimer.lookAt(head.pos);
     ringTimer.material.uniforms.k.value = thumbs / THUMBS_HOLD;
   }
-  // button
-  let depth = 0;
   stage.updateMatrixWorld();
-  for (const hnd of both) if (hnd.tracked && !hnd.held) for (const j of [9, 14]) {
-    _a.copy(hnd.pos[j]); button.worldToLocal(_a);
-    if (Math.hypot(_a.x, _a.z) < .03 && _a.y > -.02) depth = Math.max(depth, .026 - (_a.y - .007));
+  for (const B of buttons) {
+    let depth = 0;
+    for (const hnd of both) if (hnd.tracked && !hnd.held) for (const j of [9, 14]) {
+      _a.copy(hnd.pos[j]); B.g.worldToLocal(_a);
+      if (Math.hypot(_a.x, _a.z) < .03 && _a.y > -.02) depth = Math.max(depth, .026 - (_a.y - .007));
+    }
+    B.depth = clamp(depth, 0, .013); B.cap.position.y = .018 - B.depth;
+    if (depth < .001) B.armed = true;
+    else if (B.armed && depth > .010) { B.armed = false; sound('press'); B.act(now); }
   }
-  press.depth = clamp(depth, 0, .013); bCap.position.y = .018 - press.depth;
-  if (depth < .001) press.armed = true;
-  else if (press.armed && depth > .010) { press.armed = false; sound('press'); setWhite(!mode.white, now); }
 }
 
 /* ───────── Where you are ───────── */
-const head = { pos: new THREE.Vector3(0, 1.25, 0), fwd: new THREE.Vector3(0, 0, -1), ok: false };
+const head = { pos: new THREE.Vector3(0, 1.25, 0), fwd: new THREE.Vector3(0, 0, -1), quat: Q() };
 const hudPos = V(); let hudInit = false;
 function placeStage(force) {
   // The table goes in front of you, at a height that works sitting or standing.
@@ -547,19 +895,19 @@ function placeStage(force) {
   stage.position.copy(head.pos).addScaledVector(head.fwd, .47).setY(tableY);
   stage.rotation.set(0, Math.atan2(-head.fwd.x, -head.fwd.z), 0);
   floor.position.y = -tableY; floorCol.setTranslationWrtParent({ x: 0, y: -tableY - .5, z: 0 });
-  press.armed = false;
+  for (const B of buttons) B.armed = false;
 }
 
 /* ───────── Reading the headset ───────── */
 const jointCache = new WeakMap();
 let sawControllers = false, needPlace = true;
-function readXR(frame, now) {
+function readXR(frame, now, dt) {
   const ref = renderer.xr.getReferenceSpace(), session = renderer.xr.getSession();
   const vp = frame.getViewerPose(ref);
   if (vp) {
     const { position: p, orientation: o } = vp.transform; head.pos.set(p.x, p.y, p.z);
     _a.set(0, 0, -1).applyQuaternion(_q.set(o.x, o.y, o.z, o.w)).setY(0);
-    if (_a.lengthSq() > .02) head.fwd.copy(_a.normalize());
+    head.quat.copy(_q); if (_a.lengthSq() > .02) head.fwd.copy(_a.normalize());
     if (needPlace) { needPlace = false; placeStage(true); }
   }
   hands.left.tracked = hands.right.tracked = false; sawControllers = false;
@@ -571,6 +919,7 @@ function readXR(frame, now) {
     let ok = false; try { ok = frame.fillPoses(spaces, ref, hnd.mats); } catch {}
     if (ok) { hnd.tracked = true; hnd.read(); }
   }
+  bendBack(dt); readBody(frame, ref);
 }
 let seen = 0;
 function coach(dt, now) {                              // "looking for your hands" and hints
@@ -659,7 +1008,8 @@ function runDemo(dt, now) {
   hands.left.tracked = hands.right.tracked = true;
   // thumbs up in the passthrough preview, reaching hands in the white one
   const calm = 1 - ease(mode.t * 1.4), wave = Math.sin(now * .9);
-  const up = calm > .5 && !D.user && (now % 9) > 4.5;
+  const beat = D.clock % 12, up = calm > .5 && !D.user && beat > 8;
+  D.back = clamp((D.back || 0) + (calm > .5 && !D.user && beat > 3.5 && beat < 7 ? 1.6 : -1.9) * dt); const back = ease(D.back) * .55;
   D.up = clamp((D.up || 0) + (up ? 2.2 : -2.2) * dt); const u = ease(D.up);
   // right hand
   const c = D.close, idx = mix(.30, .47, c);
@@ -679,14 +1029,14 @@ function runDemo(dt, now) {
   const w2 = calm > .5 ? u : 0, lc = .14 + wave * .06;
   rootQ.setFromEuler(_e.set(mix(calm > .5 ? 62 : 30, 4, w2) * RAD, mix(-6, -28, w2) * RAD, mix(10, 84, w2) * RAD, 'YXZ')); _e.order = 'XYZ';
   rootM.compose(stage.localToWorld(calm > .5 ? _a.set(mix(-.13, -.17, w2), .07 + wave * .006, .1) : _a.set(-.27, .07 + wave * .008, .17)).clone(), rootQ, _s.setScalar(1));
-  poseHand(hands.left, 'left', rootM.clone(), [mix(lc, .93, w2), mix(lc, .95, w2), mix(lc + .03, .95, w2), mix(lc + .07, .95, w2)], { out: mix(38, 72, w2), down: mix(14, -4, w2), bend: mix(12, 0, w2) });
+  poseHand(hands.left, 'left', rootM.clone(), [mix(lc, .93, w2) - back * 1.2, mix(lc, .95, w2) - back * 1.3, mix(lc + .03, .95, w2) - back * 1.2, mix(lc + .07, .95, w2) - back], { out: mix(38, 72, w2), down: mix(14, -4, w2), bend: mix(12, 0, w2) });
   hands.left.read();
 }
 function resize() {
   if (renderer.xr.isPresenting) return;
   renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight;
   const portrait = clamp((1.25 - camera.aspect) / .8); // step back on a narrow phone so both hands fit
-  camera.fov = mix(48, 66, portrait); camera.position.set(0, mix(1.27, 1.40, portrait), mix(.24, .56, portrait)); camera.lookAt(0, mix(.88, .86, portrait), -.47); camera.updateProjectionMatrix();
+  camera.fov = mix(58, 72, portrait); camera.position.set(0, mix(1.27, 1.36, portrait), mix(.24, .56, portrait)); camera.lookAt(0, mix(1.0, .96, portrait), -.47); camera.updateProjectionMatrix();
 }
 addEventListener('resize', resize);
 
@@ -696,11 +1046,14 @@ function refreshPage() {
   document.body.classList.toggle('white', mode.white);
   $('mPass').setAttribute('aria-pressed', !mode.white); $('mWhite').setAttribute('aria-pressed', mode.white);
   $('note').textContent = xrKind ? 'Put your controllers down, then enter.' : mode.white ? 'Preview: drag an object to pick it up.' : 'Preview: in the headset this is your real room and hands.';
-  bText.write(mode.white ? 'Passthrough' : 'White world', '#15181b', '#ffffff', .0125);
+  press.text.write(mode.white ? 'Passthrough' : 'White world', '#15181b', '#ffffff', .0125);
+  pressMirror.text.write('Mirror', '#15181b', '#ffffff', .0125);
+  $('mMirror').setAttribute('aria-pressed', !!mirror.on[mode.white ? 1 : 0]);
 }
 const nowS = () => performance.now() / 1000;
 $('mPass').onclick = () => { wakeAudio(); demo.user = 0; demo.clock = 0; setWhite(false, nowS()); };
 $('mWhite').onclick = () => { wakeAudio(); demo.user = 0; demo.clock = 0; setWhite(true, nowS()); };
+$('mMirror').onclick = () => { mirror.on[mode.white ? 1 : 0] ^= 1; refreshPage(); };
 async function findXR() {
   const ok = async m => { try { return !!(navigator.xr && await navigator.xr.isSessionSupported(m)); } catch { return false; } };
   xrKind = await ok('immersive-ar') ? 'immersive-ar' : await ok('immersive-vr') ? 'immersive-vr' : null;
@@ -710,7 +1063,7 @@ navigator.xr?.addEventListener?.('devicechange', findXR);
 $('enter').onclick = async () => {
   wakeAudio();
   try {
-    const session = await navigator.xr.requestSession(xrKind, { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'] });
+    const session = await navigator.xr.requestSession(xrKind, { requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking', 'body-tracking'] });
     // Same session for both worlds: the white world simply covers the passthrough picture, real hands included.
     mode.canPass = xrKind === 'immersive-ar' && session.environmentBlendMode !== 'opaque';
     mode.white = !mode.canPass; mode.t = mode.white ? 1 : 0; mode.switched = false; painted = -1; needPlace = true; hudInit = false; seen = -1; hudText = '';
@@ -730,26 +1083,27 @@ let last = 0, painted = -1;
 function tick(ms, frame) {
   const now = nowS(), dt = clamp((ms - last) / 1000, 1 / 144, 1 / 40); last = ms;
   const inXR = renderer.xr.isPresenting && frame;
-  if (inXR) { readXR(frame, now); coach(dt, now); drawHud(dt, now); checkGestures(dt, now); } else { head.pos.copy(camera.position); hud.visible = false; bCap.position.y = .018; runDemo(dt, now); }
+  if (inXR) { readXR(frame, now, dt); coach(dt, now); drawHud(dt, now); checkGestures(dt, now); } else { head.pos.copy(camera.position); hud.visible = false; runDemo(dt, now); bendBack(dt); bodySeen = false; }
 
   mode.t = clamp(mode.t + (mode.white ? 1 : -1) * dt / .9);
   if (painted !== mode.t) { painted = mode.t; for (const hnd of both) hnd.paint(ease(mode.t * 1.5 - .1)); }
   shell.visible = mode.t > 0; shell.position.copy(head.pos); shell.material.uniforms.t.value = mode.t; shell.material.uniforms.fwd.value.copy(inXR ? head.fwd : _a.set(0, 0, -1));
   world3.visible = mode.t > .3; dots.material.uniforms.t.value = ease(mode.t * 2 - 1);
   plinth.scale.set(1, 1, 1); world3.position.y = -(1 - ease((mode.t - .3) / .6)) * .25;
-  button.visible = !!inXR && mode.canPass;
+  press.g.visible = !!inXR && mode.canPass; pressMirror.g.visible = !!inXR;
 
   const wantGhost = inXR && seen <= 0;
   if (wantGhost) poseGhosts(now);
   for (const hnd of both) hnd.draw(dt, wantGhost && !hnd.tracked ? ghosts[hnd.side] : null);
-  drawFlesh();
+  drawFlesh(); drawBody(dt, now, inXR);
   if (mode.t > .3) stepPhysics(dt, now);
+  drawMirror(dt, inXR);
   renderer.render(scene, camera);
 }
 stage.position.set(0, .8, -.47); floor.position.y = -.8; floorCol.setTranslationWrtParent({ x: 0, y: -1.3, z: 0 });
-objects.forEach(sendHome); resize(); await findXR();
+buildMirror(); objects.forEach(sendHome); resize(); await findXR();
 document.fonts?.ready.then(() => { refreshPage(); hudWhite = null; });
-window.game = { hands, objects, mode, demo, head, stage, setWhite, tick, renderer, phys, press, poseHand, THREE };
+window.game = { hands, objects, mode, demo, head, stage, setWhite, tick, renderer, phys, press, pressMirror, mirror, poseHand, THREE, camera, body };
 renderer.setAnimationLoop(tick);
 </script>
 </body>
