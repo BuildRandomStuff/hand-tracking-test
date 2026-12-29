@@ -1,4 +1,4 @@
-/* Sends gesture names from the headset to your computer through two free public message relays (MQTT).
+/* Sends gesture names from the headset to your computer through three free public message relays (any one is enough) (MQTT).
    Both sides use the same 6-letter code. Only gesture names are ever sent. */
 window.GESTURES = {
   'thumbs-up': 'Thumbs up', 'thumbs-down': 'Thumbs down', 'peace': 'Peace sign', 'point': 'Pointing', 'fist': 'Fist',
@@ -9,7 +9,7 @@ window.cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z]/g, '').sli
 window.GestureLink = class {
   constructor(code, role, on = {}) {
     this.topic = 'hand-skeleton/v1/' + code; this.role = role; this.on = on; this.seen = []; this.pcAt = -1e9; this.up = 0;
-    const urls = window.HS_RELAYS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+    const urls = window.HS_RELAYS || ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://mqtt.eclipseprojects.io:443/mqtt'];
     this.clients = urls.map(u => {
       const c = mqtt.connect(u, { clientId: 'hs-' + crypto.randomUUID().slice(0, 18), reconnectPeriod: 4000, connectTimeout: 8000, clean: true });
       c.on('connect', () => { c.subscribe(this.topic + (role === 'computer' ? '/gesture' : '/computer')); this.hello(); this.changed(); });
@@ -27,7 +27,7 @@ window.GestureLink = class {
   got(topic, raw) {
     if (topic.endsWith('/computer')) { const was = this.computerHere; this.pcAt = performance.now(); if (!was) this.changed(); return; }
     let m; try { m = JSON.parse(raw.toString()); } catch { return; }
-    if (!Object.hasOwn(window.GESTURES, m.gesture) || this.seen.includes(m.id)) return;    // unknown, or the second relay's copy
+    if (!Object.hasOwn(window.GESTURES, m.gesture) || this.seen.includes(m.id)) return;    // unknown, or another relay's copy
     this.seen.push(m.id); if (this.seen.length > 60) this.seen.shift(); this.on.gesture?.(m.gesture, m.hand === 'left' ? 'left' : 'right');
   }
   stop() { clearInterval(this.beat); for (const c of this.clients) c.end(true); }
